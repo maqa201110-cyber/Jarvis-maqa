@@ -1,0 +1,1 @@
+- [Expo SQLite web bundling](expo-sqlite-web.md) — keep the SQLite module out of the browser bundle when its WASM dependency is unavailable.

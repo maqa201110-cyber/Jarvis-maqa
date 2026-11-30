@@ -1,0 +1,422 @@
+import { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
+import { useColors } from '@/hooks/useColors';
+import {
+  canDownloadModel,
+  MODEL_CATALOG,
+  recommendedModel,
+  type LocalModel,
+} from '@/services/models/catalog';
+import { deleteModel, downloadModel, isModelDownloaded } from '@/services/models/model-files';
+import { hasLlamaRuntime } from '@/services/models/runtime';
+import { cpuSummary, formatBytes, readDeviceProfile, type DeviceProfile } from '@/services/device/system';
+import { getSetting, setSetting } from '@/services/storage/database';
+
+function ModelCard({
+  model,
+  selected,
+  recommended,
+  downloaded,
+  canDownload,
+  progress,
+  downloading,
+  onSelect,
+  onDownload,
+  onDelete,
+}: {
+  model: LocalModel;
+  selected: boolean;
+  recommended: boolean;
+  downloaded: boolean;
+  canDownload: boolean;
+  progress: number | null;
+  downloading: boolean;
+  onSelect: () => void;
+  onDownload: () => void;
+  onDelete: () => void;
+}) {
+  const colors = useColors();
+  return (
+    <View style={[styles.modelCard, { backgroundColor: colors.card, borderColor: selected ? colors.cyanDim : colors.border }]}>
+      <View style={styles.modelTopline}>
+        <View style={styles.modelNameGroup}>
+          <View style={[styles.radioMark, { borderColor: selected ? colors.cyan : colors.outline }]}>
+            {selected ? <View style={[styles.radioDot, { backgroundColor: colors.cyan }]} /> : null}
+          </View>
+          <View style={styles.modelNameBody}>
+            <Text style={[styles.modelName, { color: colors.foreground }]}>{model.label}</Text>
+            <Text style={[styles.modelSub, { color: colors.mutedForeground }]}>
+              {model.quantization} · yaklaşık {formatBytes(model.fileBytes, 0)}
+            </Text>
+          </View>
+        </View>
+        {recommended ? (
+          <View style={[styles.recommendedBadge, { backgroundColor: colors.accent }]}>
+            <Text style={[styles.recommendedText, { color: colors.cyan }]}>ÖNERİLEN</Text>
+          </View>
+        ) : null}
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${model.label} modelini seç`}
+        testID={`select-model-${model.id}`}
+        onPress={onSelect}
+        style={({ pressed }) => [styles.selectArea, pressed && styles.pressed]}
+      >
+        <Text style={[styles.modelRepo, { color: colors.mutedForeground }]}>{model.repository}</Text>
+      </Pressable>
+      {downloading ? (
+        <View style={styles.downloadStatus}>
+          <ActivityIndicator size="small" color={colors.cyan} />
+          <Text style={[styles.downloadText, { color: colors.cyan }]}>
+            {progress === null ? 'İndiriliyor…' : `İndiriliyor · ${Math.round(progress * 100)}%`}
+          </Text>
+          {progress !== null ? (
+            <View style={[styles.progressTrack, { backgroundColor: colors.secondary }]}>
+              <View style={[styles.progressFill, { width: `${Math.max(2, progress * 100)}%`, backgroundColor: colors.cyan }]} />
+            </View>
+          ) : null}
+        </View>
+      ) : downloaded ? (
+        <View style={styles.modelActions}>
+          <View style={styles.installedLabel}>
+            <Ionicons name="checkmark-circle" size={15} color={colors.success} />
+            <Text style={[styles.downloadText, { color: colors.success }]}>Cihaza indirildi</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Model dosyasını kaldır"
+            testID={`delete-model-${model.id}`}
+            onPress={onDelete}
+            hitSlop={10}
+          >
+            <Ionicons name="trash-outline" size={17} color={colors.mutedForeground} />
+          </Pressable>
+        </View>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          testID={`download-model-${model.id}`}
+          onPress={onDownload}
+          disabled={!canDownload}
+          style={({ pressed }) => [
+            styles.downloadButton,
+            { borderColor: canDownload ? colors.cyanDim : colors.border },
+            !canDownload && styles.disabled,
+            pressed && canDownload && styles.pressed,
+          ]}
+        >
+          <Ionicons name="download-outline" size={15} color={canDownload ? colors.cyan : colors.mutedForeground} />
+          <Text style={[styles.downloadButtonText, { color: canDownload ? colors.cyan : colors.mutedForeground }]}>
+            {Platform.OS === 'web' ? 'Telefon önizlemesinde indir' : canDownload ? 'Modeli indir' : 'Depolama yetersiz'}
+          </Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
+
+export default function ModelManagerScreen() {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const [profile, setProfile] = useState<DeviceProfile | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [downloaded, setDownloaded] = useState<Record<string, boolean>>({});
+  const [downloadState, setDownloadState] = useState<{
+    modelId: string;
+    progress: number | null;
+  } | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = async () => {
+    const [device, savedSelection] = await Promise.all([
+      readDeviceProfile(),
+      getSetting('selectedModelId'),
+    ]);
+    setProfile(device);
+    setSelectedId(savedSelection ?? recommendedModel(device).id);
+    setDownloaded(
+      Object.fromEntries(MODEL_CATALOG.map((model) => [model.id, isModelDownloaded(model)])),
+    );
+  };
+
+  useEffect(() => {
+    let active = true;
+    void refresh().catch(() => {
+      if (active) setError('Cihaz özellikleri okunamadı.');
+    });
+    const timer = setInterval(() => {
+      void readDeviceProfile().then((device) => {
+        if (active) setProfile(device);
+      });
+    }, 20_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const selectModel = async (model: LocalModel) => {
+    setSelectedId(model.id);
+    setNotice(null);
+    await setSetting('selectedModelId', model.id);
+    await Haptics.selectionAsync();
+  };
+
+  const installModel = async (model: LocalModel) => {
+    if (!profile || !canDownloadModel(model, profile)) {
+      setError('Bu model için yeterli boş depolama alanı yok.');
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setDownloadState({ modelId: model.id, progress: 0 });
+    try {
+      const uri = await downloadModel(model, (progress) => {
+        setDownloadState({ modelId: model.id, progress });
+      });
+      await setSetting(`modelPath:${model.id}`, uri);
+      setDownloaded((current) => ({ ...current, [model.id]: true }));
+      setSelectedId(model.id);
+      await setSetting('selectedModelId', model.id);
+      setNotice(`${model.label} telefona indirildi. İnference için yerel llama.rn motoru gerekir.`);
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Model indirilemedi.');
+    } finally {
+      setDownloadState(null);
+    }
+  };
+
+  const confirmInstallModel = (model: LocalModel) => {
+    Alert.alert(
+      'Model dosyasını indir?',
+      `${model.label} yaklaşık ${formatBytes(model.fileBytes, 0)} alan kullanır. İnternet bağlantısı gerekir; indirilen dosya bu önizlemede henüz sohbet motoruna bağlanamaz.`,
+      [
+        { text: 'Vazgeç', style: 'cancel' },
+        { text: 'İndir', onPress: () => void installModel(model) },
+      ],
+    );
+  };
+
+  const confirmDelete = (model: LocalModel) => {
+    const remove = async () => {
+      deleteModel(model);
+      await setSetting(`modelPath:${model.id}`, '');
+      setDownloaded((current) => ({ ...current, [model.id]: false }));
+      setNotice(`${model.label} dosyası bu cihazdan kaldırıldı.`);
+    };
+    if (Platform.OS === 'web') {
+      void remove();
+      return;
+    }
+    Alert.alert('Model dosyasını kaldır?', 'Bu işlem indirilen dosyayı cihazdan siler.', [
+      { text: 'Vazgeç', style: 'cancel' },
+      { text: 'Kaldır', style: 'destructive', onPress: () => void remove() },
+    ]);
+  };
+
+  const bottomInset = Platform.OS === 'web' ? 42 : Math.max(insets.bottom, 16) + 18;
+
+  return (
+    <ScrollView
+      style={[styles.screen, { backgroundColor: colors.background }]}
+      contentContainerStyle={[
+        styles.content,
+        { paddingTop: Platform.OS === 'web' ? 67 : insets.top + 10, paddingBottom: bottomInset },
+      ]}
+      showsVerticalScrollIndicator={false}
+    >
+      <View style={styles.heading}>
+        <View>
+          <Text style={[styles.eyebrow, { color: colors.cyan }]}>YEREL MODEL YÖNETİMİ</Text>
+          <Text style={[styles.title, { color: colors.foreground }]}>Cihaz profili</Text>
+        </View>
+        <Ionicons name="hardware-chip-outline" size={25} color={colors.cyan} />
+      </View>
+
+      <View style={[styles.hardwareCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+        <View style={styles.deviceHeadline}>
+          <Text style={[styles.deviceName, { color: colors.foreground }]}>{profile?.modelName ?? 'Cihaz taranıyor'}</Text>
+          <Text style={[styles.deviceOS, { color: colors.mutedForeground }]}>
+            {profile ? `${profile.osName} ${profile.osVersion}` : '—'}
+          </Text>
+        </View>
+        <View style={styles.statsRow}>
+          <View style={styles.stat}>
+            <Ionicons name="hardware-chip-outline" size={15} color={colors.cyan} />
+            <Text style={[styles.statValue, { color: colors.foreground }]}>
+              {formatBytes(profile?.totalMemoryBytes ?? null, 0)}
+            </Text>
+            <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>TOPLAM RAM</Text>
+          </View>
+          <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+          <View style={styles.stat}>
+            <Ionicons name="flash-outline" size={15} color={colors.cyan} />
+            <Text style={[styles.statValue, { color: colors.foreground, fontSize: 11 }]}>
+              {profile ? cpuSummary(profile.cpuArchitectures) : '—'}
+            </Text>
+            <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>İŞLEMCİ MİMARİSİ</Text>
+          </View>
+          <View style={[styles.statDivider, { backgroundColor: colors.border }]} />
+          <View style={styles.stat}>
+            <Ionicons name="server-outline" size={15} color={colors.cyan} />
+            <Text style={[styles.statValue, { color: colors.foreground }]}>
+              {formatBytes(profile?.freeStorageBytes ?? null, 1)}
+            </Text>
+            <Text style={[styles.statLabel, { color: colors.mutedForeground }]}>BOŞ ALAN</Text>
+          </View>
+        </View>
+        <Text style={[styles.hardwareFootnote, { color: colors.mutedForeground }]}>
+          RAM toplam kapasitedir; işletim sistemi uygulamaya ayrılan anlık belleği paylaşmaz.
+        </Text>
+      </View>
+
+      <View style={styles.sectionHeader}>
+        <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Qwen 3.5 modelleri</Text>
+        <Text style={[styles.sectionCaption, { color: colors.mutedForeground }]}>Cihaza özel öneri</Text>
+      </View>
+      <Text style={[styles.downloadNotice, { color: colors.mutedForeground }]}>
+        Bu önizlemede GGUF dosyasını seçip indirebilirsiniz; llama.rn bulunmadığı için dosya sohbet üretiminde kullanılamaz. İndirme internet ve listelenen depolama alanını kullanır.
+      </Text>
+      <View style={styles.modelList}>
+        {MODEL_CATALOG.map((model) => (
+          <ModelCard
+            key={model.id}
+            model={model}
+            selected={selectedId === model.id}
+            recommended={recommendedModel(profile).id === model.id}
+            downloaded={Boolean(downloaded[model.id])}
+            canDownload={Boolean(profile && canDownloadModel(model, profile))}
+            progress={downloadState?.modelId === model.id ? downloadState.progress : null}
+            downloading={downloadState?.modelId === model.id}
+            onSelect={() => void selectModel(model)}
+            onDownload={() => confirmInstallModel(model)}
+            onDelete={() => confirmDelete(model)}
+          />
+        ))}
+      </View>
+
+      {error ? (
+        <View style={[styles.noticeBox, { borderColor: colors.destructive }]}>
+          <Ionicons name="alert-circle-outline" size={16} color={colors.destructive} />
+          <Text style={[styles.noticeText, { color: colors.destructive }]}>{error}</Text>
+        </View>
+      ) : null}
+      {notice ? (
+        <View style={[styles.noticeBox, { borderColor: colors.success }]}>
+          <Ionicons name="checkmark-circle-outline" size={16} color={colors.success} />
+          <Text style={[styles.noticeText, { color: colors.success }]}>{notice}</Text>
+        </View>
+      ) : null}
+
+      <View style={[styles.runtimeCard, { backgroundColor: colors.surface, borderColor: colors.outline }]}>
+        <View style={styles.runtimeHeader}>
+          <Ionicons name="construct-outline" size={16} color={colors.warning} />
+          <Text style={[styles.runtimeTitle, { color: colors.foreground }]}>Yerel inference motoru</Text>
+          <View style={[styles.runtimeState, { borderColor: hasLlamaRuntime() ? colors.success : colors.warning }]}>
+            <Text style={[styles.runtimeStateText, { color: hasLlamaRuntime() ? colors.success : colors.warning }]}>
+              {hasLlamaRuntime() ? 'BAĞLI' : 'NATIVE GEREKİR'}
+            </Text>
+          </View>
+        </View>
+        <Text style={[styles.runtimeCopy, { color: colors.mutedForeground }]}>
+          llama.rn C++ motoru standart Expo Go içinde çalışmaz. Bu önizlemede cihaz komutları çevrimdışı çalışır; indirilen GGUF dosyası serbest metin üretimi için native bir uygulama derlemesine bağlanmalıdır.
+        </Text>
+      </View>
+
+      <View style={[styles.voiceCard, { borderColor: colors.border }]}>
+        <Text style={[styles.voiceTitle, { color: colors.foreground }]}>Ses modülleri için bağlantı noktaları</Text>
+        <View style={styles.voiceRows}>
+          <View style={styles.voiceRow}>
+            <Ionicons name="mic-outline" size={15} color={colors.cyan} />
+            <Text style={[styles.voiceLabel, { color: colors.secondaryForeground }]}>Whisper.cpp · konuşmayı yazıya çevirme</Text>
+          </View>
+          <View style={styles.voiceRow}>
+            <Ionicons name="volume-medium-outline" size={15} color={colors.cyan} />
+            <Text style={[styles.voiceLabel, { color: colors.secondaryForeground }]}>Piper · yerel sesli yanıt</Text>
+          </View>
+        </View>
+      </View>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  content: { paddingHorizontal: 20 },
+  heading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  eyebrow: { fontSize: 9, fontWeight: '700', letterSpacing: 1.7 },
+  title: { fontSize: 27, fontWeight: '600', marginTop: 5 },
+  hardwareCard: { borderWidth: 1, padding: 15, marginTop: 16 },
+  deviceHeadline: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  deviceName: { fontSize: 14, fontWeight: '600', flex: 1 },
+  deviceOS: { fontSize: 10 },
+  statsRow: { flexDirection: 'row', alignItems: 'center', marginTop: 18 },
+  stat: { flex: 1, alignItems: 'center', gap: 6, minWidth: 0 },
+  statValue: { fontSize: 13, fontWeight: '700', textAlign: 'center' },
+  statLabel: { fontSize: 7, letterSpacing: 0.8, textAlign: 'center' },
+  statDivider: { width: 1, height: 34 },
+  hardwareFootnote: { fontSize: 9, lineHeight: 14, marginTop: 15 },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 25 },
+  sectionTitle: { fontSize: 16, fontWeight: '600' },
+  sectionCaption: { fontSize: 9 },
+  downloadNotice: { fontSize: 10, lineHeight: 15, marginTop: 6 },
+  modelList: { gap: 9, marginTop: 12 },
+  modelCard: { borderWidth: 1, padding: 13 },
+  modelTopline: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  modelNameGroup: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  modelNameBody: { flex: 1 },
+  radioMark: { width: 17, height: 17, borderWidth: 1, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+  radioDot: { width: 7, height: 7, borderRadius: 4 },
+  modelName: { fontSize: 13, fontWeight: '600' },
+  modelSub: { fontSize: 9, marginTop: 4 },
+  recommendedBadge: { paddingHorizontal: 7, paddingVertical: 4 },
+  recommendedText: { fontSize: 7, letterSpacing: 0.8, fontWeight: '700' },
+  selectArea: { paddingLeft: 27, paddingTop: 9, paddingBottom: 8 },
+  modelRepo: { fontSize: 8 },
+  downloadButton: {
+    minHeight: 34,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    marginTop: 5,
+  },
+  downloadButtonText: { fontSize: 10, fontWeight: '600' },
+  disabled: { opacity: 0.55 },
+  pressed: { opacity: 0.72, transform: [{ scale: 0.99 }] },
+  downloadStatus: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 27 },
+  downloadText: { fontSize: 10, fontWeight: '600' },
+  progressTrack: { height: 3, flex: 1, overflow: 'hidden' },
+  progressFill: { height: 3 },
+  modelActions: { minHeight: 30, paddingLeft: 27, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  installedLabel: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  noticeBox: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, padding: 10, marginTop: 10 },
+  noticeText: { flex: 1, fontSize: 10, lineHeight: 15 },
+  runtimeCard: { borderWidth: 1, padding: 13, marginTop: 20 },
+  runtimeHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  runtimeTitle: { fontSize: 12, fontWeight: '600', flex: 1 },
+  runtimeState: { borderWidth: 1, paddingHorizontal: 6, paddingVertical: 4 },
+  runtimeStateText: { fontSize: 7, fontWeight: '700', letterSpacing: 0.6 },
+  runtimeCopy: { fontSize: 10, lineHeight: 16, marginTop: 10 },
+  voiceCard: { borderWidth: 1, padding: 13, marginTop: 10 },
+  voiceTitle: { fontSize: 11, fontWeight: '600' },
+  voiceRows: { gap: 10, marginTop: 10 },
+  voiceRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  voiceLabel: { fontSize: 10 },
+});
