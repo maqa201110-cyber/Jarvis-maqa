@@ -10,7 +10,7 @@ on:
       build_type:
         description: "Derleme tipi (debug veya release)"
         required: false
-        default: "debug"
+        default: "release"
   push:
     branches:
       - main
@@ -32,7 +32,7 @@ jobs:
     env:
       CI: "1"
       INPUT_APP_DIR: ${{ github.event.inputs.app_dir }}
-      BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
+      BUILD_TYPE: ${{ github.event.inputs.build_type || 'release' }}
 
     steps:
       - name: Depoyu çek
@@ -91,11 +91,7 @@ jobs:
         run: |
           cd "$RESOLVED_APP_DIR/android"
           chmod +x gradlew
-          if [ "$BUILD_TYPE" = "release" ]; then
-            ./gradlew assembleRelease --no-daemon
-          else
-            ./gradlew assembleDebug --no-daemon
-          fi
+          ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Derlenen APK dosyasını Artifact olarak yükle
         uses: actions/upload-artifact@v4
