@@ -1,0 +1,93 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_dir:
+        description: "Mobil projenin bulunduğu klasör (ör. artifacts/mobile)"
+        required: false
+        default: "artifacts/mobile"
+      build_type:
+        description: "Derleme tipi (debug veya release)"
+        required: false
+        default: "debug"
+  push:
+    branches:
+      - main
+    paths:
+      - "artifacts/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/workflows/build-apk.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    env:
+      APP_DIR: ${{ github.event.inputs.app_dir || 'artifacts/mobile' }}
+      BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
+
+    steps:
+      - name: Depoyu çek
+        uses: actions/checkout@v4
+
+      - name: pnpm kur
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+
+      - name: Node.js kur
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - name: Java 17 kur
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Android SDK ortam değişkenlerini ayarla
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Bağımlılıkları yükle
+        run: pnpm install --frozen-lockfile
+
+      - name: Mobil klasörü kontrol et ve Expo prebuild çalıştır
+        run: |
+          if [ ! -d "$APP_DIR" ]; then
+            echo "HATA: '$APP_DIR' klasörü bulunamadı. Mevcut klasörler:"
+            ls -la artifacts || true
+            exit 1
+          fi
+
+          cd "$APP_DIR"
+          npx expo prebuild --platform android --non-interactive
+
+      - name: Gradle ile APK derle
+        run: |
+          cd "$APP_DIR/android"
+          chmod +x gradlew
+          if [ "$BUILD_TYPE" = "release" ]; then
+            ./gradlew assembleRelease --no-daemon
+          else
+            ./gradlew assembleDebug --no-daemon
+          fi
+
+      - name: Derlenen APK dosyasını Artifact olarak yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-android-${{ env.BUILD_TYPE }}-apk
+          path: |
+            ${{ env.APP_DIR }}/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          
