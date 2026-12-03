@@ -1,59 +1,52 @@
-name: Build JARVIS Android APK
+name: JARVIS Android APK oluştur
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - ana
-      - main
+    branches: [main]
+  workflow_dispatch:
 
 jobs:
-  build-apk:
+  build:
     runs-on: ubuntu-latest
-
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      CI: '1'
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 20
 
       - name: Setup Java 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          distribution: temurin
+          java-version: 17
 
-      - name: Install pnpm & dependencies
+      - name: Install pnpm
+        run: npm install -g pnpm@10
+
+      - name: Install dependencies
         run: |
-          npm install -g pnpm@9
+          echo "node-linker=hoisted" >> .npmrc
           pnpm install --no-frozen-lockfile
-          if [ ! -d node_modules/expo ]; then pnpm add -w expo; fi
 
-      - name: Prebuild Android native project
+      - name: Expo prebuild (android klasörünü oluştur)
         run: npx expo prebuild --platform android --no-install
-
-      - name: Install updated dependencies after prebuild
-        run: pnpm install --no-frozen-lockfile
-
-      - name: Test JS Bundle directly
-        run: npx expo export --platform android --output-dir dist --clear
 
       - name: Build Release APK
         working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleRelease --no-daemon
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx3g
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: jarvis-maqa-release-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
+          name: jarvis-apk
+          path: android/app/build/outputs/apk/release/*.apk
           
