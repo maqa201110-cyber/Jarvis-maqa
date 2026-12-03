@@ -30,8 +30,10 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install dependencies
-        run: npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+      - name: Install pnpm & dependencies
+        run: |
+          npm install -g pnpm@9
+          pnpm install --no-frozen-lockfile
 
       - name: Prebuild Android native project
         run: npx expo prebuild --platform android --non-interactive
