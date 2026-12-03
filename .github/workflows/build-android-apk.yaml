@@ -35,7 +35,7 @@ jobs:
         run: |
           npm install -g pnpm@9
           pnpm install --no-frozen-lockfile
-          pnpm add expo
+          if [ ! -d node_modules/expo ]; then pnpm add -w expo; fi
 
       - name: Prebuild Android native project
         run: npx expo prebuild --platform android
