@@ -14,6 +14,7 @@ jobs:
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      CI: '1'
 
     steps:
       - name: Checkout repository
@@ -34,9 +35,10 @@ jobs:
         run: |
           npm install -g pnpm@9
           pnpm install --no-frozen-lockfile
+          pnpm add expo
 
       - name: Prebuild Android native project
-        run: npx expo prebuild --platform android --non-interactive
+        run: npx expo prebuild --platform android
 
       - name: Build Debug APK
         working-directory: android
