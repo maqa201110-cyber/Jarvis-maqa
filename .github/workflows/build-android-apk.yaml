@@ -43,14 +43,14 @@ jobs:
       - name: Install updated dependencies after prebuild
         run: pnpm install --no-frozen-lockfile
 
-      - name: Build Debug APK
+      - name: Build Release APK
         working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+        run: chmod +x gradlew && ./gradlew assembleRelease --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: jarvis-maqa-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: jarvis-maqa-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           
