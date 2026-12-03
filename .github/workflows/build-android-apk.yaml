@@ -43,6 +43,9 @@ jobs:
       - name: Install updated dependencies after prebuild
         run: pnpm install --no-frozen-lockfile
 
+      - name: Test JS Bundle directly
+        run: npx expo export --platform android --output-dir dist --clear
+
       - name: Build Release APK
         working-directory: android
         run: chmod +x gradlew && ./gradlew assembleRelease --no-daemon
