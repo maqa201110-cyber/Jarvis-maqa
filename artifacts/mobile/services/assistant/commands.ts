@@ -1,116 +1,237 @@
+import * as Battery from 'expo-battery';
 import * as Notifications from 'expo-notifications';
+import * as IntentLauncher from 'expo-intent-launcher';
 import * as Linking from 'expo-linking';
 import { Platform } from 'react-native';
 import { readDeviceProfile } from '@/services/device/system';
 import {
-  createMemory,
-  listMemories,
-  type MemoryType,
-} from '@/services/storage/database';
+  createMessage,
+  createNote,
+  createReminder,
+  listMessages,
+  listNotes,
+  removeNote,
+  type MessageRole,
+} from '@/services/db';
+
+export function normalizeTurkishCommand(input: string): string {
+  return input
+    .trim()
+    .toLocaleLowerCase('tr-TR')
+    .replace(/[çğıöşü]/g, (character) => {
+      const replacements: Record<string, string> = {
+        ç: 'c',
+        ğ: 'g',
+        ı: 'i',
+        ö: 'o',
+        ş: 's',
+        ü: 'u',
+      };
+      return replacements[character] ?? character;
+    })
+    .replace(/[’‘]/g, "'");
+}
+
+interface ParsedSchedule {
+  fireAt: Date;
+  text: string;
+  hour: number;
+  minute: number;
+}
+
+function addRemovalSpan(
+  spans: Array<{ start: number; end: number }>,
+  input: string,
+  expression: RegExp,
+): void {
+  for (const match of input.matchAll(expression)) {
+    if (match.index === undefined) continue;
+    spans.push({ start: match.index, end: match.index + match[0].length });
+  }
+}
+
+function removeSpans(input: string, spans: Array<{ start: number; end: number }>): string {
+  return spans
+    .sort((a, b) => b.start - a.start)
+    .reduce((text, span) => text.slice(0, span.start) + text.slice(span.end), input)
+    .replace(/^[\s,:'-]+|[\s,:'-]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function descriptionFromSchedule(
+  rawInput: string,
+  normalized: string,
+  scheduleSpan: { start: number; end: number },
+): string {
+  const spans = [scheduleSpan];
+  addRemovalSpan(
+    spans,
+    normalized,
+    /\b(?:yarin|sabah|aksam|ogleden\s+sonra|saat|lutfen|bana|hatirlat(?:ici)?|alarm|kur)\b/g,
+  );
+  return removeSpans(rawInput, spans);
+}
+
+function parseSchedule(rawInput: string, normalized: string): ParsedSchedule | null {
+  const relativeMatch = /\b(\d+)\s*(dakika|dk|saat)\s+sonra\b/.exec(normalized);
+  if (relativeMatch?.index !== undefined) {
+    const amount = Number(relativeMatch[1]);
+    const unit = relativeMatch[2];
+    if (!Number.isSafeInteger(amount) || amount <= 0) return null;
+    const minutes = unit === 'saat' ? amount * 60 : amount;
+    if (minutes > 525_600) return null;
+    const fireAt = new Date(Date.now() + minutes * 60_000);
+    const text = descriptionFromSchedule(rawInput, normalized, {
+      start: relativeMatch.index,
+      end: relativeMatch.index + relativeMatch[0].length,
+    });
+    return { fireAt, text: text || 'Hatırlatıcı', hour: fireAt.getHours(), minute: fireAt.getMinutes() };
+  }
+
+  const timeExpression =
+    /(?:^|\s)(?:saat\s*)?(\d{1,2})(?::(\d{2}))?(?:'?(?:da|de|ta|te|ye|ya))?(?=\s|$)/;
+  const timeMatch = timeExpression.exec(normalized);
+  if (!timeMatch || timeMatch.index === undefined) return null;
+
+  let hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2] ?? 0);
+  if (hour > 23 || minute > 59) return null;
+  if (normalized.includes('ogleden sonra') && hour < 12) hour += 12;
+  if (normalized.includes('aksam') && hour < 12) hour += 12;
+  if (normalized.includes('sabah') && hour === 12) hour = 0;
+
+  const fireAt = new Date();
+  if (/\byarin\b/.test(normalized)) fireAt.setDate(fireAt.getDate() + 1);
+  fireAt.setHours(hour, minute, 0, 0);
+  if (!/\byarin\b/.test(normalized) && fireAt.getTime() <= Date.now()) {
+    fireAt.setDate(fireAt.getDate() + 1);
+  }
+
+  const text = descriptionFromSchedule(rawInput, normalized, {
+    start: timeMatch.index,
+    end: timeMatch.index + timeMatch[0].length,
+  });
+  return { fireAt, text: text || 'Hatırlatıcı', hour, minute };
+}
 
 async function requestNotificationAccess(): Promise<boolean> {
   if (Platform.OS === 'web') return false;
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('jarvis-reminders', {
-      name: 'JARVIS hatırlatıcıları',
-      importance: Notifications.AndroidImportance.HIGH,
-      vibrationPattern: [0, 180, 120, 180],
-    });
+  try {
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('jarvis-reminders', {
+        name: 'JARVIS hatırlatıcıları',
+        importance: Notifications.AndroidImportance.HIGH,
+        vibrationPattern: [0, 180, 120, 180],
+      });
+    }
+    const current = await Notifications.getPermissionsAsync();
+    const permission =
+      current.granted || current.status === 'granted'
+        ? current
+        : await Notifications.requestPermissionsAsync();
+    return permission.granted || permission.status === 'granted';
+  } catch {
+    return false;
   }
-  const current = await Notifications.getPermissionsAsync();
-  const permission =
-    current.granted || current.status === 'granted'
-      ? current
-      : await Notifications.requestPermissionsAsync();
-  return permission.granted || permission.status === 'granted';
 }
 
-async function scheduleReminder(
-  type: MemoryType,
-  title: string,
-  date: Date,
-): Promise<string | null> {
+async function scheduleReminder(text: string, fireAt: Date): Promise<string | null> {
   if (!(await requestNotificationAccess())) return null;
   return Notifications.scheduleNotificationAsync({
-    content: {
-      title: type === 'alarm' ? 'JARVIS alarmı' : 'JARVIS hatırlatıcısı',
-      body: title,
-      sound: true,
-    },
+    content: { title: 'JARVIS hatırlatıcısı', body: text },
     trigger: {
       type: Notifications.SchedulableTriggerInputTypes.DATE,
-      date,
-      ...(Platform.OS === 'android'
-        ? { channelId: 'jarvis-reminders', delivery: 'alarmClock' as const }
-        : {}),
+      date: fireAt,
+      ...(Platform.OS === 'android' ? { channelId: 'jarvis-reminders' } : {}),
     },
   });
 }
 
-function parseTime(input: string): { date: Date; description: string } | null {
-  const match = input.match(/\b(\d{1,2})[:.](\d{2})\b/);
-  if (!match) return null;
+const ALARM_EXTRA_HOUR = 'android.intent.extra.alarm.HOUR';
+const ALARM_EXTRA_MINUTES = 'android.intent.extra.alarm.MINUTES';
+const ALARM_EXTRA_MESSAGE = 'android.intent.extra.alarm.MESSAGE';
+const ALARM_EXTRA_SKIP_UI = 'android.intent.extra.alarm.SKIP_UI';
 
-  const hour = Number(match[1]);
-  const minute = Number(match[2]);
-  if (hour > 23 || minute > 59) return null;
-
-  const date = new Date();
-  const isTomorrow = /\b(yarın|yarin)\b/i.test(input);
-  if (isTomorrow) date.setDate(date.getDate() + 1);
-  date.setHours(hour, minute, 0, 0);
-  if (!isTomorrow && date.getTime() <= Date.now()) {
-    date.setDate(date.getDate() + 1);
+async function setSystemAlarm(schedule: ParsedSchedule): Promise<string> {
+  if (Platform.OS !== 'android') {
+    return 'Saat uygulamasına alarm kurma komutu yalnızca Android’de kullanılabilir.';
   }
-
-  const description = input
-    .replace(/^(?:lütfen\s*)?(?:bana\s*)?(?:hatırlat(?:ıcı)?|hatirlat(?:ici)?|alarm(?:\s+kur)?)\s*/i, '')
-    .replace(/\b(?:yarın|yarin|saat)\b/gi, '')
-    .replace(/\b\d{1,2}[:.]\d{2}\b/, '')
-    .replace(/\b(?:lütfen|lutfen|bana|hatırlatıcı|hatirlatıcı|hatırlat|hatirlat|alarm|kur)\b/gi, '')
-    .replace(/[’'](?:da|de|ta|te)\b/gi, '')
-    .replace(/^[\s:,-]+|[\s:,-]+$/g, '')
-    .trim();
-
-  return { date, description };
+  const message = schedule.text === 'Hatırlatıcı' ? 'JARVIS Alarmı' : schedule.text;
+  try {
+    await IntentLauncher.startActivityAsync('android.intent.action.SET_ALARM', {
+      extra: {
+        [ALARM_EXTRA_HOUR]: schedule.hour,
+        [ALARM_EXTRA_MINUTES]: schedule.minute,
+        [ALARM_EXTRA_MESSAGE]: message,
+        [ALARM_EXTRA_SKIP_UI]: true,
+      },
+    });
+    return `${schedule.hour.toString().padStart(2, '0')}:${schedule.minute
+      .toString()
+      .padStart(2, '0')} alarmı saat uygulamasına gönderildi.`;
+  } catch {
+    return 'Açılamadı: Saat uygulaması alarm kurma isteğini kabul etmedi.';
+  }
 }
 
-async function openRequestedApp(input: string): Promise<string> {
-  const rawTarget = input
-    .replace(/^(?:uygulamayı|uygulamayi|app)?\s*(?:aç|ac)\s*/i, '')
-    .trim();
-  const target = rawTarget.toLocaleLowerCase('tr-TR');
-
-  if (/^(?:ayarlar|settings)$/.test(target)) {
-    if (Platform.OS === 'web') {
-      return 'Uygulama ayarlarını açmak için JARVIS’i bir telefonda kullanın.';
+async function openRequestedApp(target: string): Promise<string | null> {
+  const apps: Array<{ names: string[]; label: string; url: string }> = [
+    { names: ['whatsapp'], label: 'WhatsApp', url: 'whatsapp://send' },
+    { names: ['youtube'], label: 'YouTube', url: 'youtube://' },
+    { names: ['instagram'], label: 'Instagram', url: 'instagram://app' },
+    { names: ['telegram'], label: 'Telegram', url: 'tg://' },
+    { names: ['haritalar', 'maps'], label: 'Haritalar', url: 'geo:0,0?q=' },
+  ];
+  const app = apps.find(({ names }) => names.some((name) => target.includes(name)));
+  if (app) {
+    try {
+      await Linking.openURL(app.url);
+      return `${app.label} açılıyor.`;
+    } catch {
+      return `Açılamadı: ${app.label} yüklü olmayabilir.`;
     }
-    await Linking.openSettings();
-    return 'Uygulama ayarlarını açtım.';
   }
 
-  const appLinks: Record<string, string> = {
-    youtube: 'https://m.youtube.com/',
-    whatsapp: 'whatsapp://send',
-    spotify: 'spotify://',
-    haritalar: 'https://maps.google.com/',
-    maps: 'https://maps.google.com/',
-    tarayıcı: 'https://example.com/',
-    tarayici: 'https://example.com/',
-  };
-  const url = appLinks[target];
-
-  if (url) {
-    await Linking.openURL(url);
-    return `${target} açılıyor.`;
+  if (target.includes('ayarlar') || target.includes('settings')) {
+    try {
+      if (Platform.OS === 'android') {
+        await IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.SETTINGS);
+      } else {
+        await Linking.openSettings();
+      }
+      return 'Ayarlar açıldı.';
+    } catch {
+      return 'Açılamadı: Ayarlar ekranı kullanılamıyor.';
+    }
   }
 
-  if (/^https:\/\//i.test(rawTarget)) {
-    await Linking.openURL(rawTarget);
-    return 'Bağlantıyı açtım.';
+  if (target.includes('telefon') || target.includes('phone')) {
+    try {
+      if (Platform.OS === 'android') {
+        await IntentLauncher.startActivityAsync('android.intent.action.DIAL');
+      } else {
+        await Linking.openURL('tel:');
+      }
+      return 'Telefon uygulaması açıldı.';
+    } catch {
+      return 'Açılamadı: Telefon uygulaması kullanılamıyor.';
+    }
   }
 
-  return 'Bu uygulamayı güvenli biçimde açamıyorum. YouTube, WhatsApp, Spotify, Haritalar, Ayarlar veya https bağlantısı deneyin.';
+  if (target.includes('kamera') || target.includes('camera')) {
+    try {
+      if (Platform.OS === 'android') {
+        await IntentLauncher.startActivityAsync('android.media.action.IMAGE_CAPTURE');
+      } else {
+        await Linking.openURL('camera://');
+      }
+      return 'Kamera açıldı.';
+    } catch {
+      return 'Açılamadı: Kamera uygulaması kullanılamıyor.';
+    }
+  }
+  return null;
 }
 
 async function systemSummary(): Promise<string> {
@@ -121,92 +242,138 @@ async function systemSummary(): Promise<string> {
       : `${(profile.totalMemoryBytes / 1_073_741_824).toFixed(1)} GB RAM`;
   const storage =
     profile.freeStorageBytes === null
-      ? 'boş depolama bilgisi alınamadı'
+      ? 'Boş depolama bilgisi alınamadı'
       : `${(profile.freeStorageBytes / 1_000_000_000).toFixed(1)} GB boş alan`;
   const cpu =
     profile.cpuArchitectures.find((item) => /arm64|aarch64|x86_64|x86-64/i.test(item)) ??
     profile.cpuArchitectures[0] ??
-    'işlemci mimarisi alınamadı';
-  return `${profile.modelName} · ${memory} · ${storage} · ${cpu}.`;
+    'İşlemci bilgisi alınamadı';
+  let battery = 'Pil bilgisi alınamadı';
+  try {
+    const level = await Battery.getBatteryLevelAsync();
+    if (level >= 0) battery = `Pil %${Math.round(level * 100)}`;
+  } catch {
+    // Keep the battery result explicit when the platform cannot report it.
+  }
+  return `${profile.modelName} · ${memory} · ${storage} · ${cpu} · ${battery}.`;
+}
+
+function isHelpCommand(input: string): boolean {
+  return /^(?:yardim|help|komutlar)$/.test(input);
+}
+
+function helpText(): string {
+  return [
+    'Yerel komut örnekleri:',
+    '• “Not al: süt al”, “Notlarım”, “Notu sil 2”',
+    '• “10 dakika sonra su iç hatırlat”',
+    '• “Yarın 9’da toplantı hatırlat”, “18:30’da hatırlat toplantı”',
+    '• “Sabah 7’ye alarm kur”, “07:30 alarm”',
+    '• “WhatsApp / YouTube / Instagram / Telegram / Haritalar’ı aç”',
+    '• “Ayarlar / Telefon / Kamera’yı aç”',
+    '• “Sistem durumunu göster” (RAM, işlemci, depolama, pil)',
+  ].join('\n');
+}
+
+function messageRole(value: string): MessageRole {
+  return value === 'assistant' ? 'assistant' : 'user';
 }
 
 export async function runAssistantCommand(rawInput: string): Promise<string | null> {
   const input = rawInput.trim();
-  if (!input) return 'Bir komut yazın; not, alarm, hatırlatıcı veya sistem bilgisiyle başlayabilirsiniz.';
+  const normalized = normalizeTurkishCommand(input);
+  if (!input) return 'Bir komut yazın veya çevrimdışı asistana sorun.';
 
-  const noteMatch = input.match(/^(?:not(?:\s+al)?|kaydet)\s*[:,-]?\s*(.+)$/i);
-  if (noteMatch?.[1]) {
-    const body = noteMatch[1].trim();
-    await createMemory({
-      type: 'note',
-      title: body.length > 54 ? `${body.slice(0, 51)}…` : body,
-      body,
-      scheduledAt: null,
-      notificationId: null,
-    });
-    return 'Notu bu cihazdaki yerel hafızaya kaydettim.';
-  }
+  try {
+    if (isHelpCommand(normalized)) return helpText();
 
-  if (/\b(alarm|hatırlat|hatirlat)\b/i.test(input)) {
-    const parsed = parseTime(input);
-    if (!parsed) {
-      return 'Alarm veya hatırlatıcı için saat belirtin. Örnek: “Yarın 08:30’da toplantıyı hatırlat”.';
+    const noteMatch = /^(?:not(?:\s+al)?|kaydet)\s*[:,-]?\s*(.+)$/iu.exec(input);
+    if (noteMatch?.[1]) {
+      await createNote(noteMatch[1].trim());
+      return 'Notu kaydettim.';
     }
-    const type: MemoryType = /\balarm\b/i.test(input) ? 'alarm' : 'reminder';
-    const title = parsed.description || (type === 'alarm' ? 'Alarm' : 'Hatırlatıcı');
-    const notificationId = await scheduleReminder(type, title, parsed.date);
-    await createMemory({
-      type,
-      title,
-      body: title,
-      scheduledAt: parsed.date.toISOString(),
-      notificationId,
-    });
-    const localTime = parsed.date.toLocaleString('tr-TR', {
-      day: 'numeric',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    return notificationId
-      ? `${type === 'alarm' ? 'Alarm' : 'Hatırlatıcı'} ${localTime} için kuruldu.`
-      : `${type === 'alarm' ? 'Alarm' : 'Hatırlatıcı'} ${localTime} için kaydedildi. Bildirim izni verilmediği için işletim sistemi uyarısı kurulmadı.`;
+
+    const deleteNoteMatch = /^notu\s+sil\s+(\d+)$/.exec(normalized);
+    if (deleteNoteMatch) {
+      const index = Number(deleteNoteMatch[1]) - 1;
+      const notes = await listNotes();
+      const note = notes[index];
+      if (!note) return 'Bu sırada silinecek bir not yok.';
+      return (await removeNote(note.id)) ? 'Notu sildim.' : 'Not silinemedi.';
+    }
+
+    if (/^(?:notlarim|notlar|hafizamda|kayitlarim)$/.test(normalized)) {
+      const notes = await listNotes();
+      if (notes.length === 0) return 'Henüz kaydedilmiş bir not yok.';
+      return `Notlarım:\n${notes
+        .slice(0, 5)
+        .map((note, index) => `${index + 1}. ${note.text}`)
+        .join('\n')}`;
+    }
+
+    if (/\b(?:alarm|hatirlat)\b/.test(normalized)) {
+      const schedule = parseSchedule(input, normalized);
+      if (!schedule) {
+        return 'Saat belirtin. Örnek: “10 dakika sonra su iç hatırlat” veya “Yarın 9’da alarm kur”.';
+      }
+      if (/\balarm\b/.test(normalized)) return setSystemAlarm(schedule);
+
+      if (Platform.OS === 'web') {
+        return 'Hatırlatıcı bildirimleri yalnızca telefonda kurulabilir.';
+      }
+      const notificationId = await scheduleReminder(schedule.text, schedule.fireAt);
+      if (!notificationId) {
+        return 'Bildirim izni verilmedi; hatırlatıcı kurulmadı.';
+      }
+      await createReminder({
+        text: schedule.text,
+        fireAt: schedule.fireAt.toISOString(),
+        notificationId,
+      });
+      const time = schedule.fireAt.toLocaleString('tr-TR', {
+        day: 'numeric',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      return `Hatırlatıcı ${time} için kuruldu.`;
+    }
+
+    if (
+      /\b(?:sistem|cihaz|ram|depolama|pil)\b/.test(normalized) &&
+      /\b(?:durum|durumunu|bilgi|kontrol|goster|ne kadar)\b/.test(normalized)
+    ) {
+      return await systemSummary();
+    }
+
+    if (/\b(?:ac|uygulamayi)\b/.test(normalized)) {
+      const result = await openRequestedApp(normalized);
+      if (result) return result;
+      return 'Açılamadı: Desteklenen uygulama bulunamadı.';
+    }
+
+    if (/^(?:merhaba|selam|gunaydin|iyi aksamlar)$/.test(normalized)) {
+      return 'Buradayım. Yerel komutlarınızı çevrimdışı çalıştırabilirim.';
+    }
+
+    return null;
+  } catch {
+    return 'Komut tamamlanamadı. İzinleri ve cihaz desteğini kontrol edin.';
   }
+}
 
-  if (/\b(?:sistem|cihaz|ram|depolama)\b/i.test(input) && /\b(?:durum|bilgi|kontrol|ne kadar)\b/i.test(input)) {
-    return systemSummary();
-  }
+export async function clearChatHistory(): Promise<void> {
+  await listMessages(0).then(async () => {
+    // Keep this wrapper separate from assistant command dispatch.
+    const { clearMessages } = await import('@/services/db');
+    await clearMessages();
+  });
+}
 
-  if (/\b(?:hafızamda|hafizamda|notlarım|notlarim|kayıtlarım|kayitlarim)\b/i.test(input)) {
-    const memories = await listMemories();
-    if (memories.length === 0) return 'Yerel hafızada henüz bir kayıt yok.';
-    return memories
-      .slice(0, 5)
-      .map((item) => {
-        const prefix = item.type === 'alarm' ? 'Alarm' : item.type === 'reminder' ? 'Hatırlatıcı' : 'Not';
-        const when = item.scheduledAt
-          ? ` · ${new Date(item.scheduledAt).toLocaleString('tr-TR', {
-              day: 'numeric',
-              month: 'short',
-              hour: '2-digit',
-              minute: '2-digit',
-            })}`
-          : '';
-        return `${prefix}: ${item.title}${when}`;
-      })
-      .join('\n');
-  }
-
-  const openMatch = input.match(/^(?:uygulamayı|uygulamayi|app)?\s*(?:aç|ac)\s+(.+)$/i);
-  if (openMatch?.[1]) return openRequestedApp(input);
-
-  if (/^(?:yardım|yardim|help|komutlar)$/i.test(input)) {
-    return 'Çevrimdışı komutlar: “Not al …”, “Yarın 08:30’da … hatırlat”, “Alarm kur 07:00”, “Sistem durumunu göster” ve “YouTube’u aç”.';
-  }
-
-  if (/^(?:merhaba|selam|günaydın|gunaydin|iyi akşamlar|iyi aksamlar)\b/i.test(input)) {
-    return 'Buradayım. Not, alarm, hatırlatıcı ve cihaz durumu komutları internet olmadan çalışır.';
-  }
-
-  return null;
+export async function saveCommandExchange(
+  userText: string,
+  assistantText: string,
+): Promise<void> {
+  await createMessage(messageRole('user'), userText);
+  await createMessage(messageRole('assistant'), assistantText);
 }
