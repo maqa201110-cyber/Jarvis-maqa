@@ -24,7 +24,12 @@ import {
   type ChatMessage,
 } from '@/services/storage/database';
 import { runAssistantCommand } from '@/services/assistant/commands';
-import { generate, stopGeneration } from '@/services/llm';
+import {
+  generate,
+  getVisibleAssistantText,
+  stopGeneration,
+  stripThinkingBlocks,
+} from '@/services/llm';
 import * as Haptics from 'expo-haptics';
 
 const QUICK_COMMANDS = ['Sistem durumu', 'Yardım', 'Not al'];
@@ -53,7 +58,15 @@ function CoreVisual({ color }: { color: string }) {
   );
 }
 
-function MessageBubble({ message }: { message: ChatMessage }) {
+function MessageBubble({
+  message,
+  canContinue,
+  onContinue,
+}: {
+  message: ChatMessage;
+  canContinue: boolean;
+  onContinue: () => void;
+}) {
   const colors = useColors();
   const isUser = message.role === 'user';
   return (
@@ -63,23 +76,40 @@ function MessageBubble({ message }: { message: ChatMessage }) {
           <Ionicons name="sparkles" size={13} color={colors.cyan} />
         </View>
       )}
-      <View
-        style={[
-          styles.messageBubble,
-          {
-            backgroundColor: isUser ? colors.accent : colors.card,
-            borderColor: isUser ? colors.cyanDim : colors.border,
-          },
-          isUser && styles.userBubble,
-        ]}
-      >
-        <Text style={[styles.messageText, { color: colors.foreground }]}>{message.content}</Text>
-        <Text style={[styles.messageTime, { color: colors.mutedForeground }]}>
-          {new Date(message.createdAt).toLocaleTimeString('tr-TR', {
-            hour: '2-digit',
-            minute: '2-digit',
-          })}
-        </Text>
+      <View style={styles.messageContent}>
+        <View
+          style={[
+            styles.messageBubble,
+            {
+              backgroundColor: isUser ? colors.accent : colors.card,
+              borderColor: isUser ? colors.cyanDim : colors.border,
+            },
+            isUser && styles.userBubble,
+          ]}
+        >
+          <Text style={[styles.messageText, { color: colors.foreground }]}>{message.content}</Text>
+          <Text style={[styles.messageTime, { color: colors.mutedForeground }]}>
+            {new Date(message.createdAt).toLocaleTimeString('tr-TR', {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}
+          </Text>
+        </View>
+        {canContinue ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Yanıtı devam ettir"
+            testID="continue-generation"
+            onPress={onContinue}
+            style={({ pressed }) => [
+              styles.continueButton,
+              { borderColor: colors.outline },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={[styles.continueText, { color: colors.cyan }]}>Devam et</Text>
+          </Pressable>
+        ) : null}
       </View>
     </View>
   );
@@ -94,6 +124,7 @@ export default function AssistantScreen() {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [continueMessageId, setContinueMessageId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
@@ -131,13 +162,82 @@ export default function AssistantScreen() {
     };
   }, []);
 
+  const streamModelReply = async (
+    history: ChatMessage[],
+    prompt: string,
+    liveMessage: ChatMessage,
+  ) => {
+    setMessages((current) => [...current, liveMessage]);
+    setIsGenerating(true);
+    stopRequestedRef.current = false;
+    let streamedText = '';
+    let generationSucceeded = true;
+
+    try {
+      const result = await generate(history, prompt, (token) => {
+        if (stopRequestedRef.current) return;
+        streamedText += token;
+        const visible = getVisibleAssistantText(streamedText);
+        const content = visible.text || (visible.thinking ? 'Düşünüyor…' : '');
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === liveMessage.id ? { ...message, content } : message,
+          ),
+        );
+      });
+      const finalText =
+        stripThinkingBlocks(result.text).trim() ||
+        getVisibleAssistantText(streamedText, true).text.trim();
+      if (finalText) {
+        const assistantMessage = await createMessage('assistant', finalText);
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === liveMessage.id ? assistantMessage : message,
+          ),
+        );
+        setContinueMessageId(
+          result.wasCutOff && !stopRequestedRef.current ? assistantMessage.id : null,
+        );
+      } else {
+        setMessages((current) => current.filter((message) => message.id !== liveMessage.id));
+        if (!stopRequestedRef.current) {
+          generationSucceeded = false;
+          setError('Model yanıt üretmedi. Lütfen yeniden deneyin.');
+        }
+      }
+    } catch {
+      const partialText = getVisibleAssistantText(streamedText, true).text.trim();
+      if (stopRequestedRef.current && partialText) {
+        const assistantMessage = await createMessage('assistant', stripThinkingBlocks(partialText));
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === liveMessage.id ? assistantMessage : message,
+          ),
+        );
+      } else {
+        generationSucceeded = false;
+        setMessages((current) => current.filter((message) => message.id !== liveMessage.id));
+        if (!stopRequestedRef.current) {
+          setError('Çevrimdışı yanıt üretilemedi. Modeli Modeller sekmesinden yeniden yükleyin.');
+        }
+      }
+    } finally {
+      setIsGenerating(false);
+    }
+
+    if (generationSucceeded && !stopRequestedRef.current) {
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    }
+  };
+
   const send = async (value = draft) => {
     const content = value.trim();
     if (!content || busy) return;
-    const history = messages.slice(-10);
+    const history = messages.slice(-6);
     setDraft('');
     setBusy(true);
     setError(null);
+    setContinueMessageId(null);
     try {
       await Haptics.selectionAsync();
       const userMessage = await createMessage('user', content);
@@ -170,64 +270,37 @@ export default function AssistantScreen() {
         content: '',
         createdAt: new Date().toISOString(),
       };
-      setMessages((current) => [...current, liveMessage]);
-      setIsGenerating(true);
-      stopRequestedRef.current = false;
-      let streamedText = '';
-      let generationSucceeded = true;
-
-      try {
-        const result = await generate(history, content, (token) => {
-          if (stopRequestedRef.current) return;
-          streamedText += token;
-          setMessages((current) =>
-            current.map((message) =>
-              message.id === liveMessage.id
-                ? { ...message, content: streamedText }
-                : message,
-            ),
-          );
-        });
-        const finalText = result.trim() || streamedText.trim();
-        if (finalText) {
-          const assistantMessage = await createMessage('assistant', finalText);
-          setMessages((current) =>
-            current.map((message) =>
-              message.id === liveMessage.id ? assistantMessage : message,
-            ),
-          );
-        } else {
-          setMessages((current) => current.filter((message) => message.id !== liveMessage.id));
-          if (!stopRequestedRef.current) {
-            generationSucceeded = false;
-            setError('Model yanıt üretmedi. Lütfen yeniden deneyin.');
-          }
-        }
-      } catch {
-        if (stopRequestedRef.current) {
-          if (streamedText.trim()) {
-            const assistantMessage = await createMessage('assistant', streamedText.trim());
-            setMessages((current) =>
-              current.map((message) =>
-                message.id === liveMessage.id ? assistantMessage : message,
-              ),
-            );
-          } else {
-            setMessages((current) => current.filter((message) => message.id !== liveMessage.id));
-          }
-        } else {
-          generationSucceeded = false;
-          setMessages((current) => current.filter((message) => message.id !== liveMessage.id));
-          setError('Çevrimdışı yanıt üretilemedi. Modeli Modeller sekmesinden yeniden yükleyin.');
-        }
-      } finally {
-        setIsGenerating(false);
-      }
-      if (generationSucceeded && !stopRequestedRef.current) {
-        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      }
+      await streamModelReply(history, content, liveMessage);
     } catch {
       setError('Komut çalıştırılamadı. Lütfen yeniden deneyin.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const continueGeneration = async (messageId: string) => {
+    if (busy || modelRuntime.state !== 'loaded') return;
+    const messageIndex = messages.findIndex((message) => message.id === messageId);
+    if (messageIndex < 0) return;
+
+    const history = messages.slice(0, messageIndex + 1).slice(-6);
+    const liveMessage: ChatMessage = {
+      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
+      role: 'assistant',
+      content: '',
+      createdAt: new Date().toISOString(),
+    };
+    setBusy(true);
+    setError(null);
+    setContinueMessageId(null);
+    try {
+      await streamModelReply(
+        history,
+        'Önceki yanıtını kaldığın yerden devam ettir. Tekrar etme.',
+        liveMessage,
+      );
+    } catch {
+      setError('Yanıt devam ettirilemedi. Lütfen yeniden deneyin.');
     } finally {
       setBusy(false);
     }
@@ -349,7 +422,13 @@ export default function AssistantScreen() {
           data={[...messages].reverse()}
           inverted
           keyExtractor={(item) => item.id}
-          renderItem={({ item }) => <MessageBubble message={item} />}
+          renderItem={({ item }) => (
+            <MessageBubble
+              message={item}
+              canContinue={continueMessageId === item.id && !busy}
+              onContinue={() => void continueGeneration(item.id)}
+            />
+          )}
           keyboardDismissMode="interactive"
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
@@ -489,6 +568,7 @@ const styles = StyleSheet.create({
   messageListContent: { paddingHorizontal: 17, paddingTop: 16, paddingBottom: 14, flexGrow: 1 },
   messageRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginBottom: 14 },
   userMessageRow: { justifyContent: 'flex-end' },
+  messageContent: { maxWidth: '84%', flexShrink: 1 },
   messageMark: {
     width: 26,
     height: 26,
@@ -498,7 +578,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   messageBubble: {
-    maxWidth: '84%',
+    maxWidth: '100%',
     borderWidth: 1,
     paddingHorizontal: 13,
     paddingTop: 11,
@@ -511,6 +591,14 @@ const styles = StyleSheet.create({
   userBubble: { borderTopLeftRadius: 15, borderTopRightRadius: 3 },
   messageText: { fontSize: 14, lineHeight: 21 },
   messageTime: { fontSize: 9, textAlign: 'right', marginTop: 6 },
+  continueButton: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+  },
+  continueText: { fontSize: 10, fontWeight: '600' },
   thinkingRow: { flexDirection: 'row', alignItems: 'center', gap: 9, padding: 14 },
   thinkingText: { fontSize: 11 },
   loadingView: { flex: 1, minHeight: 100, justifyContent: 'center', alignItems: 'center' },
