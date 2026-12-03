@@ -13,14 +13,20 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useColors } from '@/hooks/useColors';
+import { useModelRuntime } from '@/services/models/model-context';
 import {
   canDownloadModel,
   MODEL_CATALOG,
   recommendedModel,
   type LocalModel,
 } from '@/services/models/catalog';
-import { deleteModel, downloadModel, isModelDownloaded } from '@/services/models/model-files';
-import { hasLlamaRuntime } from '@/services/models/runtime';
+import {
+  deleteModel,
+  downloadModel,
+  getSavedModelPath,
+  isModelDownloaded,
+  saveModelPath,
+} from '@/services/models/model-files';
 import { cpuSummary, formatBytes, readDeviceProfile, type DeviceProfile } from '@/services/device/system';
 import { getSetting, setSetting } from '@/services/storage/database';
 
@@ -131,6 +137,7 @@ function ModelCard({
 export default function ModelManagerScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const modelRuntime = useModelRuntime();
   const [profile, setProfile] = useState<DeviceProfile | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [downloaded, setDownloaded] = useState<Record<string, boolean>>({});
@@ -172,8 +179,26 @@ export default function ModelManagerScreen() {
   const selectModel = async (model: LocalModel) => {
     setSelectedId(model.id);
     setNotice(null);
-    await setSetting('selectedModelId', model.id);
-    await Haptics.selectionAsync();
+    setError(null);
+    try {
+      await setSetting('selectedModelId', model.id);
+      const savedPath =
+        (await getSavedModelPath(model.id)) ?? (await getSetting(`modelPath:${model.id}`));
+      if (savedPath) {
+        await saveModelPath(model.id, savedPath);
+        const loaded = await modelRuntime.loadModel(savedPath, model.id);
+        if (loaded) {
+          setNotice(`${model.label} çevrimdışı sohbet için yüklendi.`);
+        } else if (!modelRuntime.nativeAvailable) {
+          setNotice(`${model.label} indirildi; yüklemek için llama.rn içeren native uygulama gerekir.`);
+        } else {
+          setError('Model yüklenemedi. Dosyayı yeniden indirmeyi deneyin.');
+        }
+      }
+      await Haptics.selectionAsync();
+    } catch {
+      setError('Model seçilemedi. Lütfen tekrar deneyin.');
+    }
   };
 
   const installModel = async (model: LocalModel) => {
@@ -188,14 +213,21 @@ export default function ModelManagerScreen() {
       const uri = await downloadModel(model, (progress) => {
         setDownloadState({ modelId: model.id, progress });
       });
-      await setSetting(`modelPath:${model.id}`, uri);
+      await saveModelPath(model.id, uri);
       setDownloaded((current) => ({ ...current, [model.id]: true }));
       setSelectedId(model.id);
       await setSetting('selectedModelId', model.id);
-      setNotice(`${model.label} telefona indirildi. İnference için yerel llama.rn motoru gerekir.`);
+      const loaded = await modelRuntime.loadModel(uri, model.id);
+      if (loaded) {
+        setNotice(`${model.label} indirildi ve çevrimdışı sohbet için yüklendi.`);
+      } else if (!modelRuntime.nativeAvailable) {
+        setNotice(`${model.label} indirildi; yüklemek için llama.rn içeren native uygulama gerekir.`);
+      } else {
+        setError('Model indirildi ancak yüklenemedi. Modeller sekmesinden yeniden deneyin.');
+      }
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Model indirilemedi.');
+    } catch {
+      setError('Model indirilemedi. İnternet bağlantısını ve boş alanı kontrol edin.');
     } finally {
       setDownloadState(null);
     }
@@ -204,7 +236,7 @@ export default function ModelManagerScreen() {
   const confirmInstallModel = (model: LocalModel) => {
     Alert.alert(
       'Model dosyasını indir?',
-      `${model.label} yaklaşık ${formatBytes(model.fileBytes, 0)} alan kullanır. İnternet bağlantısı gerekir; indirilen dosya bu önizlemede henüz sohbet motoruna bağlanamaz.`,
+      `${model.label} yaklaşık ${formatBytes(model.fileBytes, 0)} alan kullanır. İndirme internet bağlantısı gerektirir; indirme bitince model yüklenmeyi dener.`,
       [
         { text: 'Vazgeç', style: 'cancel' },
         { text: 'İndir', onPress: () => void installModel(model) },
@@ -214,10 +246,17 @@ export default function ModelManagerScreen() {
 
   const confirmDelete = (model: LocalModel) => {
     const remove = async () => {
-      deleteModel(model);
-      await setSetting(`modelPath:${model.id}`, '');
-      setDownloaded((current) => ({ ...current, [model.id]: false }));
-      setNotice(`${model.label} dosyası bu cihazdan kaldırıldı.`);
+      try {
+        if (modelRuntime.modelId === model.id) {
+          await modelRuntime.unloadModel();
+        }
+        await deleteModel(model);
+        await setSetting(`modelPath:${model.id}`, '');
+        setDownloaded((current) => ({ ...current, [model.id]: false }));
+        setNotice(`${model.label} dosyası bu cihazdan kaldırıldı.`);
+      } catch {
+        setError('Model dosyası kaldırılamadı. Lütfen tekrar deneyin.');
+      }
     };
     if (Platform.OS === 'web') {
       void remove();
@@ -290,7 +329,7 @@ export default function ModelManagerScreen() {
         <Text style={[styles.sectionCaption, { color: colors.mutedForeground }]}>Cihaza özel öneri</Text>
       </View>
       <Text style={[styles.downloadNotice, { color: colors.mutedForeground }]}>
-        Bu önizlemede GGUF dosyasını seçip indirebilirsiniz; llama.rn bulunmadığı için dosya sohbet üretiminde kullanılamaz. İndirme internet ve listelenen depolama alanını kullanır.
+        GGUF dosyası indirildikten sonra llama.rn varsa yüklenir ve sohbet için kullanılabilir. Expo Go native motoru içermez; bu durumda model dosyası telefonda kalır ama yüklenemez.
       </Text>
       <View style={styles.modelList}>
         {MODEL_CATALOG.map((model) => (
@@ -310,10 +349,12 @@ export default function ModelManagerScreen() {
         ))}
       </View>
 
-      {error ? (
+      {error || modelRuntime.loadError ? (
         <View style={[styles.noticeBox, { borderColor: colors.destructive }]}>
           <Ionicons name="alert-circle-outline" size={16} color={colors.destructive} />
-          <Text style={[styles.noticeText, { color: colors.destructive }]}>{error}</Text>
+          <Text style={[styles.noticeText, { color: colors.destructive }]}>
+            {error ?? modelRuntime.loadError}
+          </Text>
         </View>
       ) : null}
       {notice ? (
@@ -327,14 +368,20 @@ export default function ModelManagerScreen() {
         <View style={styles.runtimeHeader}>
           <Ionicons name="construct-outline" size={16} color={colors.warning} />
           <Text style={[styles.runtimeTitle, { color: colors.foreground }]}>Yerel inference motoru</Text>
-          <View style={[styles.runtimeState, { borderColor: hasLlamaRuntime() ? colors.success : colors.warning }]}>
-            <Text style={[styles.runtimeStateText, { color: hasLlamaRuntime() ? colors.success : colors.warning }]}>
-              {hasLlamaRuntime() ? 'BAĞLI' : 'NATIVE GEREKİR'}
+          <View style={[styles.runtimeState, { borderColor: modelRuntime.nativeAvailable ? colors.success : colors.warning }]}>
+            <Text style={[styles.runtimeStateText, { color: modelRuntime.nativeAvailable ? colors.success : colors.warning }]}>
+              {modelRuntime.state === 'loading'
+                ? 'YÜKLENİYOR'
+                : modelRuntime.nativeAvailable
+                  ? 'BAĞLI'
+                  : 'NATIVE GEREKİR'}
             </Text>
           </View>
         </View>
         <Text style={[styles.runtimeCopy, { color: colors.mutedForeground }]}>
-          llama.rn C++ motoru standart Expo Go içinde çalışmaz. Bu önizlemede cihaz komutları çevrimdışı çalışır; indirilen GGUF dosyası serbest metin üretimi için native bir uygulama derlemesine bağlanmalıdır.
+          {modelRuntime.nativeAvailable
+            ? 'llama.rn native motoru hazır. İndirilen seçili model çevrimdışı serbest sohbet için kullanılabilir.'
+            : 'llama.rn C++ motoru standart Expo Go içinde bulunmaz. Yerel komutlar çalışır; serbest sohbet için native uygulama derlemesi gerekir.'}
         </Text>
       </View>
 

@@ -16,6 +16,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
+import { ModelRuntimeProvider } from '@/services/models/model-context';
 
 // Prevent the splash screen from auto-hiding before asset loading is complete.
 SplashScreen.preventAutoHideAsync();
@@ -65,7 +66,9 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <GestureHandlerRootView>
             <KeyboardProvider>
-              <RootLayoutNav />
+              <ModelRuntimeProvider>
+                <RootLayoutNav />
+              </ModelRuntimeProvider>
             </KeyboardProvider>
           </GestureHandlerRootView>
         </QueryClientProvider>

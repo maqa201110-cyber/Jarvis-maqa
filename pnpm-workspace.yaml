@@ -71,10 +71,14 @@ autoInstallPeers: false
 onlyBuiltDependencies:
   - '@swc/core'
   - esbuild
+  # Downloads llama.rn prebuilt native libraries and verifies their SHA-256 hashes.
+  - llama.rn
   - msw
   - unrs-resolver
 
 overrides:
+  # Stay on the latest compatible cross-spawn v7 release after the registry blocked 7.0.6.
+  "cross-spawn@^7.0.6": "7.1.2"
   "proxy-addr@^2": "^2.0.8"
   "source-map-js@^1": "^1.2.2"
   "fast-uri@^3": "^3.1.9"

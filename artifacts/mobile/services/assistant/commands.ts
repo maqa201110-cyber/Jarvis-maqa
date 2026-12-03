@@ -5,10 +5,8 @@ import { readDeviceProfile } from '@/services/device/system';
 import {
   createMemory,
   listMemories,
-  listMessages,
   type MemoryType,
 } from '@/services/storage/database';
-import { generateWithLocalModel } from '@/services/models/runtime';
 
 async function requestNotificationAccess(): Promise<boolean> {
   if (Platform.OS === 'web') return false;
@@ -132,7 +130,7 @@ async function systemSummary(): Promise<string> {
   return `${profile.modelName} · ${memory} · ${storage} · ${cpu}.`;
 }
 
-export async function runAssistantCommand(rawInput: string): Promise<string> {
+export async function runAssistantCommand(rawInput: string): Promise<string | null> {
   const input = rawInput.trim();
   if (!input) return 'Bir komut yazın; not, alarm, hatırlatıcı veya sistem bilgisiyle başlayabilirsiniz.';
 
@@ -210,16 +208,5 @@ export async function runAssistantCommand(rawInput: string): Promise<string> {
     return 'Buradayım. Not, alarm, hatırlatıcı ve cihaz durumu komutları internet olmadan çalışır.';
   }
 
-  try {
-    const recentMessages = await listMessages(12);
-    const localTranscript = recentMessages
-      .slice(-10)
-      .map((message) => `${message.role === 'user' ? 'Kullanıcı' : 'JARVIS'}: ${message.content}`)
-      .join('\n');
-    return await generateWithLocalModel(
-      `Aşağıdaki konuşmayı yalnızca cihazda yanıtla.\n${localTranscript}`,
-    );
-  } catch {
-    return 'Bu cihazda çevrimdışı komutlar hazır. Serbest sohbet yanıtları için indirilen GGUF dosyasını çalıştıracak llama.rn native motoru gerekir; bu Expo Go önizlemesine dahil değildir.';
-  }
+  return null;
 }

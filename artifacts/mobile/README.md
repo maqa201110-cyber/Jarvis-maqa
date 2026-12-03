@@ -13,8 +13,8 @@ Offline-first React Native assistant scaffold for Expo.
 
 ## Native model runtime boundary
 
-The model catalog and device-local GGUF download manager are implemented. The assistant's intent commands work without a model or network. General free-form generation requires a `llama.rn` adapter attached through `services/models/runtime.ts`.
+The Qwen 3.5 model catalog and device-local GGUF download manager are connected to `llama.rn` for on-device, offline free-form chat. The selected model path is stored locally and a saved model is loaded when the app opens.
 
-`llama.rn` is a native C++ module and is not included in stock Expo Go. This project keeps its preview compatible with Expo Go instead of silently loading a missing native module. Consequently, downloading a GGUF in the current preview does not enable free-form generation; a supported native application build and the adapter are still required.
+`llama.rn` is a native C++ module and is not included in stock Expo Go. The app detects that case without crashing, keeps local commands available, and asks the user to load a model from the Models tab. A native application build is required for inference.
 
 The reference GGUF files are published under `ggml-org` on Hugging Face. Confirm model terms and device storage before downloading large files.

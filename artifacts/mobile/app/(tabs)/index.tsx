@@ -16,13 +16,15 @@ import Svg, { Circle, Line } from 'react-native-svg';
 import { router } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
 import { cpuSummary, formatBytes, readDeviceProfile, type DeviceProfile } from '@/services/device/system';
-import { recommendedModel } from '@/services/models/catalog';
+import { MODEL_CATALOG, recommendedModel } from '@/services/models/catalog';
+import { useModelRuntime } from '@/services/models/model-context';
 import {
   createMessage,
   listMessages,
   type ChatMessage,
 } from '@/services/storage/database';
 import { runAssistantCommand } from '@/services/assistant/commands';
+import { generate, stopGeneration } from '@/services/llm';
 import * as Haptics from 'expo-haptics';
 
 const QUICK_COMMANDS = ['Sistem durumu', 'Yardım', 'Not al'];
@@ -86,13 +88,16 @@ function MessageBubble({ message }: { message: ChatMessage }) {
 export default function AssistantScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
+  const modelRuntime = useModelRuntime();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [profile, setProfile] = useState<DeviceProfile | null>(null);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const stopRequestedRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -129,6 +134,7 @@ export default function AssistantScreen() {
   const send = async (value = draft) => {
     const content = value.trim();
     if (!content || busy) return;
+    const history = messages.slice(-10);
     setDraft('');
     setBusy(true);
     setError(null);
@@ -138,21 +144,114 @@ export default function AssistantScreen() {
       setMessages((current) => [...current, userMessage]);
 
       const reply = await runAssistantCommand(content);
-      const assistantMessage = await createMessage('assistant', reply);
-      setMessages((current) => [...current, assistantMessage]);
-      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    } catch (caught) {
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : 'Komut çalıştırılamadı. Lütfen yeniden deneyin.',
-      );
+      if (reply !== null) {
+        const assistantMessage = await createMessage('assistant', reply);
+        setMessages((current) => [...current, assistantMessage]);
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        return;
+      }
+
+      if (modelRuntime.state !== 'loaded') {
+        const guidance =
+          modelRuntime.state === 'loading'
+            ? 'Model yükleniyor. Hazır olduğunda mesajınızı yeniden gönderin.'
+            : modelRuntime.loadError
+              ? 'Model yüklenemedi. Modeller sekmesinden yeniden yükleyin.'
+              : 'Serbest sohbet için Modeller sekmesinden bir model indirin ve yükleyin.';
+        const assistantMessage = await createMessage('assistant', guidance);
+        setMessages((current) => [...current, assistantMessage]);
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        return;
+      }
+
+      const liveMessage: ChatMessage = {
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
+        role: 'assistant',
+        content: '',
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((current) => [...current, liveMessage]);
+      setIsGenerating(true);
+      stopRequestedRef.current = false;
+      let streamedText = '';
+      let generationSucceeded = true;
+
+      try {
+        const result = await generate(history, content, (token) => {
+          if (stopRequestedRef.current) return;
+          streamedText += token;
+          setMessages((current) =>
+            current.map((message) =>
+              message.id === liveMessage.id
+                ? { ...message, content: streamedText }
+                : message,
+            ),
+          );
+        });
+        const finalText = result.trim() || streamedText.trim();
+        if (finalText) {
+          const assistantMessage = await createMessage('assistant', finalText);
+          setMessages((current) =>
+            current.map((message) =>
+              message.id === liveMessage.id ? assistantMessage : message,
+            ),
+          );
+        } else {
+          setMessages((current) => current.filter((message) => message.id !== liveMessage.id));
+          if (!stopRequestedRef.current) {
+            generationSucceeded = false;
+            setError('Model yanıt üretmedi. Lütfen yeniden deneyin.');
+          }
+        }
+      } catch {
+        if (stopRequestedRef.current) {
+          if (streamedText.trim()) {
+            const assistantMessage = await createMessage('assistant', streamedText.trim());
+            setMessages((current) =>
+              current.map((message) =>
+                message.id === liveMessage.id ? assistantMessage : message,
+              ),
+            );
+          } else {
+            setMessages((current) => current.filter((message) => message.id !== liveMessage.id));
+          }
+        } else {
+          generationSucceeded = false;
+          setMessages((current) => current.filter((message) => message.id !== liveMessage.id));
+          setError('Çevrimdışı yanıt üretilemedi. Modeli Modeller sekmesinden yeniden yükleyin.');
+        }
+      } finally {
+        setIsGenerating(false);
+      }
+      if (generationSucceeded && !stopRequestedRef.current) {
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+    } catch {
+      setError('Komut çalıştırılamadı. Lütfen yeniden deneyin.');
     } finally {
       setBusy(false);
     }
   };
 
+  const stop = async () => {
+    if (!isGenerating) return;
+    stopRequestedRef.current = true;
+    try {
+      await stopGeneration();
+    } catch {
+      setError('Yanıt durdurulamadı. Lütfen tekrar deneyin.');
+    }
+  };
+
   const recommended = recommendedModel(profile);
+  const activeModel = MODEL_CATALOG.find((model) => model.id === modelRuntime.modelId);
+  const modelStateLabel =
+    modelRuntime.state === 'loaded'
+      ? 'YÜKLÜ'
+      : modelRuntime.state === 'loading'
+        ? 'YÜKLENİYOR'
+        : 'YÜKLENMEDİ';
+  const modelBadge = `${activeModel?.parameterCount ?? recommended.parameterCount} · ${modelStateLabel}`;
   const contentBottom = Platform.OS === 'web' ? 34 : Math.max(insets.bottom, 8);
 
   return (
@@ -206,7 +305,7 @@ export default function AssistantScreen() {
         <View style={styles.stripItem}>
           <Ionicons name="cube-outline" size={13} color={colors.cyan} />
           <Text style={[styles.stripText, { color: colors.secondaryForeground }]} numberOfLines={1}>
-            {recommended.parameterCount} model
+            {modelBadge}
           </Text>
         </View>
       </View>
@@ -259,7 +358,9 @@ export default function AssistantScreen() {
             busy ? (
               <View style={styles.thinkingRow}>
                 <ActivityIndicator color={colors.cyan} size="small" />
-                <Text style={[styles.thinkingText, { color: colors.mutedForeground }]}>Yerel komut işleniyor</Text>
+                <Text style={[styles.thinkingText, { color: colors.mutedForeground }]}>
+                  {isGenerating ? 'Yerel model yanıt yazıyor' : 'Yerel komut işleniyor'}
+                </Text>
               </View>
               ) : undefined
           }
@@ -300,13 +401,15 @@ export default function AssistantScreen() {
           />
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Komutu gönder"
-            testID="send-command"
-            disabled={!draft.trim() || busy}
-            onPress={() => void send()}
+            accessibilityLabel={isGenerating ? 'Yanıtı durdur' : 'Komutu gönder'}
+            testID={isGenerating ? 'stop-generation' : 'send-command'}
+            disabled={isGenerating ? false : !draft.trim() || busy}
+            onPress={() => void (isGenerating ? stop() : send())}
             hitSlop={10}
           >
-            {busy ? (
+            {isGenerating ? (
+              <Ionicons name="stop-circle" size={32} color={colors.destructive} />
+            ) : busy ? (
               <ActivityIndicator size="small" color={colors.cyan} />
             ) : (
               <Ionicons
