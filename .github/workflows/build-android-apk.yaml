@@ -5,14 +5,20 @@ on:
     branches: [main]
   workflow_dispatch:
 
+env:
+  APP_DIR: artifacts/mobile
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Setup pnpm (package.json'daki sürümü kullanır)
+        uses: pnpm/action-setup@v4
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -25,19 +31,17 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install pnpm
-        run: npm install -g pnpm@10
-
       - name: Install dependencies
         run: |
           echo "node-linker=hoisted" >> .npmrc
           pnpm install --no-frozen-lockfile
 
       - name: Expo prebuild (android klasörünü oluştur)
+        working-directory: ${{ env.APP_DIR }}
         run: npx expo prebuild --platform android --no-install
 
       - name: Build Release APK
-        working-directory: android
+        working-directory: ${{ env.APP_DIR }}/android
         env:
           GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx3g
         run: |
@@ -48,5 +52,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: jarvis-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          path: ${{ env.APP_DIR }}/android/app/build/outputs/apk/release/*.apk
           
