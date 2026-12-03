@@ -23,7 +23,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -38,7 +38,10 @@ jobs:
           if [ ! -d node_modules/expo ]; then pnpm add -w expo; fi
 
       - name: Prebuild Android native project
-        run: npx expo prebuild --platform android
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Install updated dependencies after prebuild
+        run: pnpm install --no-frozen-lockfile
 
       - name: Build Debug APK
         working-directory: android
