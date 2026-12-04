@@ -26,6 +26,10 @@ const notes: NoteEntry[] = [];
 const reminders: ReminderEntry[] = [];
 const settings = new Map<string, string>();
 
+export async function getStorageMode(): Promise<'memory' | 'sqlite'> {
+  return 'memory';
+}
+
 export function createId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`;
 }
@@ -53,6 +57,13 @@ export async function listMessages(limit = 50): Promise<ChatMessage[]> {
 
 export async function clearMessages(): Promise<void> {
   messages.length = 0;
+}
+
+export async function removeMessage(id: string): Promise<boolean> {
+  const index = messages.findIndex((message) => message.id === id);
+  if (index === -1) return false;
+  messages.splice(index, 1);
+  return true;
 }
 
 export function rememberNote(note: NoteEntry): NoteEntry {

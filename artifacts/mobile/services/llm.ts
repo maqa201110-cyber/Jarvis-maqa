@@ -1,6 +1,6 @@
 import { TurboModuleRegistry } from 'react-native';
 import type { RNLlamaOAICompatibleMessage } from 'llama.rn';
-import type { ChatMessage } from '@/services/storage/database';
+import type { ChatMessage } from '@/services/db';
 
 type LlamaRnModule = typeof import('llama.rn');
 

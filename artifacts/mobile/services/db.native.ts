@@ -1,9 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 import {
   clearMessages as clearMemoryMessages,
-  createMessage as createMemoryMessage,
-  createNote as createMemoryNote,
-  createReminder as createMemoryReminder,
   getSetting as getMemorySetting,
   listMessages as listMemoryMessages,
   listNotes as listMemoryNotes,
@@ -11,6 +8,7 @@ import {
   rememberMessage,
   rememberNote,
   rememberReminder,
+  removeMessage as removeMemoryMessage,
   removeNote as removeMemoryNote,
   removeReminder as removeMemoryReminder,
   setSetting as setMemorySetting,
@@ -25,6 +23,13 @@ export type { ChatMessage, MessageRole, NoteEntry, ReminderEntry } from './db.sh
 
 let databasePromise: Promise<SQLite.SQLiteDatabase> | null = null;
 let databaseUnavailable = false;
+
+export async function getStorageMode(): Promise<'memory' | 'sqlite'> {
+  return withDatabase(
+    async () => 'sqlite' as const,
+    async () => 'memory' as const,
+  );
+}
 
 async function openDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (!databasePromise) {
@@ -153,6 +158,21 @@ export async function clearMessages(): Promise<void> {
       await database.runAsync('DELETE FROM messages');
     },
     clearMemoryMessages,
+  );
+}
+
+export async function removeMessage(id: string): Promise<boolean> {
+  return withDatabase(
+    async (database) => {
+      const found = await database.getFirstAsync<{ id: string }>(
+        'SELECT id FROM messages WHERE id = ?',
+        id,
+      );
+      if (!found) return false;
+      await database.runAsync('DELETE FROM messages WHERE id = ?', id);
+      return true;
+    },
+    () => removeMemoryMessage(id),
   );
 }
 

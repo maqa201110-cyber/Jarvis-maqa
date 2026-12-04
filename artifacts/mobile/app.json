@@ -15,7 +15,12 @@
     "ios": {
       "supportsTablet": false
     },
-    "android": {},
+    "android": {
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
+        "com.android.alarm.permission.SET_ALARM"
+      ]
+    },
     "web": {
       "favicon": "./assets/images/icon.png",
       "output": "static"
@@ -23,6 +28,12 @@
     "plugins": [
       "expo-router",
       "expo-sqlite",
+      [
+        "expo-notifications",
+        {
+          "enableRemoteNotifications": false
+        }
+      ],
       [
         "llama.rn",
         {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -13,7 +13,7 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Line } from 'react-native-svg';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useColors } from '@/hooks/useColors';
 import { cpuSummary, formatBytes, readDeviceProfile, type DeviceProfile } from '@/services/device/system';
 import { MODEL_CATALOG, recommendedModel } from '@/services/models/catalog';
@@ -22,7 +22,7 @@ import {
   createMessage,
   listMessages,
   type ChatMessage,
-} from '@/services/storage/database';
+} from '@/services/db';
 import { runAssistantCommand } from '@/services/assistant/commands';
 import {
   generate,
@@ -130,37 +130,39 @@ export default function AssistantScreen() {
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const stopRequestedRef = useRef(false);
 
-  useEffect(() => {
-    let active = true;
-    const refresh = async () => {
-      try {
-        const [savedMessages, deviceProfile] = await Promise.all([
-          listMessages(),
-          readDeviceProfile(),
-        ]);
-        if (active) {
-          setMessages(savedMessages);
-          setProfile(deviceProfile);
-          setError(null);
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      const refresh = async () => {
+        try {
+          const [savedMessages, deviceProfile] = await Promise.all([
+            listMessages(),
+            readDeviceProfile(),
+          ]);
+          if (active) {
+            setMessages(savedMessages);
+            setProfile(deviceProfile);
+            setError(null);
+          }
+        } catch {
+          if (active) setError('Yerel hafızaya erişilemedi. Uygulamayı yeniden açıp tekrar deneyin.');
+        } finally {
+          if (active) setLoading(false);
         }
-      } catch {
-        if (active) setError('Yerel hafızaya erişilemedi. Uygulamayı yeniden açıp tekrar deneyin.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
+      };
 
-    void refresh();
-    const timer = setInterval(() => {
-      void readDeviceProfile().then((value) => {
-        if (active) setProfile(value);
-      });
-    }, 15_000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
+      void refresh();
+      const timer = setInterval(() => {
+        void readDeviceProfile().then((value) => {
+          if (active) setProfile(value);
+        });
+      }, 15_000);
+      return () => {
+        active = false;
+        clearInterval(timer);
+      };
+    }, []),
+  );
 
   const streamModelReply = async (
     history: ChatMessage[],

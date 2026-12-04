@@ -11,26 +11,37 @@ import {
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import * as Notifications from 'expo-notifications';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useColors } from '@/hooks/useColors';
 import {
-  listMemories,
-  removeMemory,
-  type MemoryEntry,
-  type MemoryType,
-} from '@/services/storage/database';
+  clearMessages,
+  getStorageMode,
+  listMessages,
+  listNotes,
+  listUpcomingReminders,
+  removeMessage,
+  removeNote,
+  type ChatMessage,
+  type NoteEntry,
+  type ReminderEntry,
+} from '@/services/db';
 
-type Filter = 'all' | MemoryType;
+type Filter = 'all' | 'notes' | 'history' | 'reminders';
+type MemoryRow =
+  | { id: string; kind: 'section'; title: string }
+  | { id: string; kind: 'empty'; text: string }
+  | { id: string; kind: 'note'; entry: NoteEntry }
+  | { id: string; kind: 'message'; entry: ChatMessage }
+  | { id: string; kind: 'reminder'; entry: ReminderEntry };
+
 const FILTERS: { id: Filter; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
   { id: 'all', label: 'Tümü', icon: 'layers-outline' },
-  { id: 'note', label: 'Notlar', icon: 'document-text-outline' },
-  { id: 'reminder', label: 'Hatırlatıcılar', icon: 'notifications-outline' },
-  { id: 'alarm', label: 'Alarmlar', icon: 'alarm-outline' },
+  { id: 'notes', label: 'Notlar', icon: 'document-text-outline' },
+  { id: 'history', label: 'Sohbet', icon: 'chatbubbles-outline' },
+  { id: 'reminders', label: 'Hatırlatıcılar', icon: 'notifications-outline' },
 ];
 
-function dateLabel(value: string | null): string {
-  if (!value) return 'Yerel not';
+function dateLabel(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return 'Tarih okunamadı';
   return date.toLocaleString('tr-TR', {
@@ -44,7 +55,10 @@ function dateLabel(value: string | null): string {
 export default function MemoryScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const [items, setItems] = useState<MemoryEntry[]>([]);
+  const [notes, setNotes] = useState<NoteEntry[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [reminders, setReminders] = useState<ReminderEntry[]>([]);
+  const [storageMode, setStorageMode] = useState<'memory' | 'sqlite'>('memory');
   const [filter, setFilter] = useState<Filter>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -52,10 +66,19 @@ export default function MemoryScreen() {
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      setItems(await listMemories());
+      const [savedNotes, savedMessages, upcomingReminders, mode] = await Promise.all([
+        listNotes(),
+        listMessages(50),
+        listUpcomingReminders(),
+        getStorageMode(),
+      ]);
+      setNotes(savedNotes);
+      setMessages(savedMessages);
+      setReminders(upcomingReminders);
+      setStorageMode(mode);
       setError(null);
     } catch {
-      setError('Yerel hafıza okunamadı. Biraz sonra tekrar deneyin.');
+      setError('Hafıza okunamadı. Lütfen yeniden deneyin.');
     } finally {
       setLoading(false);
     }
@@ -64,15 +87,17 @@ export default function MemoryScreen() {
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      void listMemories()
-        .then((saved) => {
-          if (active) {
-            setItems(saved);
-            setError(null);
-          }
+      void Promise.all([listNotes(), listMessages(50), listUpcomingReminders(), getStorageMode()])
+        .then(([savedNotes, savedMessages, upcomingReminders, mode]) => {
+          if (!active) return;
+          setNotes(savedNotes);
+          setMessages(savedMessages);
+          setReminders(upcomingReminders);
+          setStorageMode(mode);
+          setError(null);
         })
         .catch(() => {
-          if (active) setError('Yerel hafıza okunamadı. Biraz sonra tekrar deneyin.');
+          if (active) setError('Hafıza okunamadı. Lütfen yeniden deneyin.');
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -83,41 +108,65 @@ export default function MemoryScreen() {
     }, []),
   );
 
-  const filtered = filter === 'all' ? items : items.filter((item) => item.type === filter);
-
-  const confirmDelete = (item: MemoryEntry) => {
-    const remove = async () => {
-      if (item.notificationId && Platform.OS !== 'web') {
-        try {
-          await Notifications.cancelScheduledNotificationAsync(item.notificationId);
-        } catch {
-          // The notification may already have been delivered or removed by the OS.
-        }
-      }
-      await removeMemory(item.id);
+  const deleteEntry = async (row: MemoryRow) => {
+    try {
+      if (row.kind === 'note') await removeNote(row.entry.id);
+      else if (row.kind === 'message') await removeMessage(row.entry.id);
       await refresh();
-    };
+    } catch {
+      setError('Kayıt silinemedi. Lütfen yeniden deneyin.');
+    }
+  };
 
+  const confirmClearHistory = () => {
+    const clear = async () => {
+      try {
+        await clearMessages();
+        setMessages([]);
+        setError(null);
+      } catch {
+        setError('Sohbet geçmişi temizlenemedi.');
+      }
+    };
+    const message = 'Bu cihazdaki sohbet mesajları silinecek. Notlar ve hatırlatıcılar korunur.';
     if (Platform.OS === 'web') {
-      void remove();
+      if (typeof window !== 'undefined' && window.confirm(message)) void clear();
       return;
     }
-    Alert.alert('Kaydı sil?', 'Bu işlem bu cihazdaki kaydı kaldırır.', [
+    Alert.alert('Sohbet geçmişini temizle?', message, [
       { text: 'Vazgeç', style: 'cancel' },
-      { text: 'Sil', style: 'destructive', onPress: () => void remove() },
+      { text: 'Temizle', style: 'destructive', onPress: () => void clear() },
     ]);
   };
 
-  const iconFor = (type: MemoryType): keyof typeof Ionicons.glyphMap => {
-    if (type === 'alarm') return 'alarm-outline';
-    if (type === 'reminder') return 'notifications-outline';
-    return 'document-text-outline';
-  };
-  const labelFor = (type: MemoryType) => {
-    if (type === 'alarm') return 'ALARM';
-    if (type === 'reminder') return 'HATIRLATICI';
-    return 'NOT';
-  };
+  const rows: MemoryRow[] = [];
+  if (!loading) {
+    if (filter === 'all' || filter === 'notes') {
+      rows.push({ id: 'section-notes', kind: 'section', title: 'NOTLAR' });
+      if (notes.length === 0) rows.push({ id: 'empty-notes', kind: 'empty', text: 'Kaydedilmiş not yok.' });
+      else rows.push(...notes.map((entry) => ({ id: entry.id, kind: 'note' as const, entry })));
+    }
+    if (filter === 'all' || filter === 'history') {
+      rows.push({ id: 'section-history', kind: 'section', title: 'SOHBET GEÇMİŞİ' });
+      const newestFirst = [...messages].reverse();
+      if (newestFirst.length === 0) {
+        rows.push({ id: 'empty-history', kind: 'empty', text: 'Sohbet geçmişi boş.' });
+      } else {
+        rows.push(...newestFirst.map((entry) => ({ id: entry.id, kind: 'message' as const, entry })));
+      }
+    }
+    if (filter === 'all' || filter === 'reminders') {
+      rows.push({ id: 'section-reminders', kind: 'section', title: 'YAKLAŞAN HATIRLATICILAR' });
+      if (reminders.length === 0) {
+        rows.push({ id: 'empty-reminders', kind: 'empty', text: 'Yaklaşan hatırlatıcı yok.' });
+      } else {
+        rows.push(...reminders.map((entry) => ({ id: entry.id, kind: 'reminder' as const, entry })));
+      }
+    }
+  }
+
+  const totalCount = notes.length + messages.length + reminders.length;
+  const contentBottom = Platform.OS === 'web' ? 42 : Math.max(insets.bottom, 18) + 18;
 
   return (
     <View
@@ -131,16 +180,35 @@ export default function MemoryScreen() {
     >
       <View style={styles.heading}>
         <View>
-          <Text style={[styles.eyebrow, { color: colors.cyan }]}>CİHAZDA KALICI</Text>
+          <Text style={[styles.eyebrow, { color: colors.cyan }]}>
+            {storageMode === 'sqlite' ? 'CİHAZDA KALICI' : 'GEÇİCİ BELLEK'}
+          </Text>
           <Text style={[styles.title, { color: colors.foreground }]}>Hafıza</Text>
         </View>
         <View style={[styles.countBadge, { borderColor: colors.outline }]}>
-          <Text style={[styles.countText, { color: colors.cyan }]}>{items.length}</Text>
+          <Text style={[styles.countText, { color: colors.cyan }]}>{totalCount}</Text>
         </View>
       </View>
       <Text style={[styles.subtitle, { color: colors.mutedForeground }]}>
-        Notlar ve zamanlanmış uyarılar yalnızca bu cihazda saklanır.
+        {storageMode === 'sqlite'
+          ? 'Notlar, sohbetler ve yaklaşan hatırlatıcılar bu cihazda tutulur.'
+          : 'Önizlemede kayıtlar geçici bellekte tutulur.'}
       </Text>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Sohbet geçmişini temizle"
+        testID="clear-chat-history"
+        onPress={confirmClearHistory}
+        style={({ pressed }) => [
+          styles.clearButton,
+          { borderColor: colors.destructive, backgroundColor: colors.card },
+          pressed && styles.pressed,
+        ]}
+      >
+        <Ionicons name="trash-outline" size={15} color={colors.destructive} />
+        <Text style={[styles.clearText, { color: colors.destructive }]}>Sohbet geçmişini temizle</Text>
+      </Pressable>
 
       <FlatList
         horizontal
@@ -189,59 +257,79 @@ export default function MemoryScreen() {
       ) : null}
 
       <FlatList
-        data={filtered}
+        data={rows}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={[
-          styles.listContent,
-          { paddingBottom: Platform.OS === 'web' ? 42 : Math.max(insets.bottom, 18) + 18 },
-          filtered.length === 0 && styles.emptyListContent,
-        ]}
+        contentContainerStyle={[styles.listContent, { paddingBottom: contentBottom }]}
         showsVerticalScrollIndicator={false}
         refreshing={loading}
         onRefresh={() => void refresh()}
-        ListEmptyComponent={
-          loading ? (
-            <ActivityIndicator color={colors.cyan} />
-          ) : (
-            <View style={styles.emptyState}>
-              <Ionicons name="file-tray-outline" size={32} color={colors.cyanDim} />
-              <Text style={[styles.emptyTitle, { color: colors.foreground }]}>
-                {filter === 'all' ? 'Hafıza henüz boş' : 'Bu bölümde kayıt yok'}
-              </Text>
-              <Text style={[styles.emptyCopy, { color: colors.mutedForeground }]}>
-                Asistan sekmesinde “Not al …” veya saat içeren bir hatırlatıcı komutu kullanın.
-              </Text>
-            </View>
-          )
-        }
-        renderItem={({ item }) => (
-          <View style={[styles.memoryCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <View style={[styles.memoryIcon, { borderColor: colors.outline }]}>
-              <Ionicons name={iconFor(item.type)} size={18} color={colors.cyan} />
-            </View>
-            <View style={styles.memoryBody}>
-              <View style={styles.memoryMeta}>
-                <Text style={[styles.typeLabel, { color: colors.cyan }]}>{labelFor(item.type)}</Text>
-                <Text style={[styles.dateLabel, { color: colors.mutedForeground }]}>
-                  {dateLabel(item.scheduledAt ?? item.createdAt)}
-                </Text>
+        ListEmptyComponent={loading ? <ActivityIndicator color={colors.cyan} /> : undefined}
+        renderItem={({ item }) => {
+          if (item.kind === 'section') {
+            return <Text style={[styles.sectionLabel, { color: colors.cyan }]}>{item.title}</Text>;
+          }
+          if (item.kind === 'empty') {
+            return <Text style={[styles.emptySection, { color: colors.mutedForeground }]}>{item.text}</Text>;
+          }
+
+          const isNote = item.kind === 'note';
+          const isMessage = item.kind === 'message';
+          const title = isNote
+            ? item.entry.text
+            : isMessage
+              ? item.entry.role === 'assistant'
+                ? 'JARVIS'
+                : 'Sen'
+              : item.entry.text;
+          const body = isMessage ? item.entry.content : null;
+          const timestamp = isNote
+            ? item.entry.createdAt
+            : isMessage
+              ? item.entry.createdAt
+              : item.entry.fireAt;
+          const icon: keyof typeof Ionicons.glyphMap = isNote
+            ? 'document-text-outline'
+            : isMessage
+              ? 'chatbubble-ellipses-outline'
+              : 'notifications-outline';
+
+          return (
+            <View style={[styles.memoryCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={[styles.memoryIcon, { borderColor: colors.outline }]}>
+                <Ionicons name={icon} size={18} color={colors.cyan} />
               </View>
-              <Text style={[styles.memoryTitle, { color: colors.foreground }]}>{item.title}</Text>
-              {item.body !== item.title ? (
-                <Text style={[styles.memoryText, { color: colors.secondaryForeground }]}>{item.body}</Text>
+              <View style={styles.memoryBody}>
+                <View style={styles.memoryMeta}>
+                  <Text style={[styles.typeLabel, { color: colors.cyan }]}>
+                    {isNote ? 'NOT' : isMessage ? 'SOHBET' : 'HATIRLATICI'}
+                  </Text>
+                  <Text style={[styles.dateLabel, { color: colors.mutedForeground }]}>
+                    {dateLabel(timestamp)}
+                  </Text>
+                </View>
+                <Text style={[styles.memoryTitle, { color: colors.foreground }]} numberOfLines={isMessage ? 1 : undefined}>
+                  {title}
+                </Text>
+                {body ? (
+                  <Text style={[styles.memoryText, { color: colors.secondaryForeground }]} numberOfLines={3}>
+                    {body}
+                  </Text>
+                ) : null}
+              </View>
+              {isNote || isMessage ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={isNote ? 'Notu sil' : 'Sohbet mesajını sil'}
+                  testID={`${isNote ? 'delete-note' : 'delete-message'}-${item.entry.id}`}
+                  onPress={() => void deleteEntry(item)}
+                  hitSlop={10}
+                >
+                  <Ionicons name="close-outline" size={21} color={colors.mutedForeground} />
+                </Pressable>
               ) : null}
             </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Kaydı sil"
-              testID={`delete-memory-${item.id}`}
-              onPress={() => confirmDelete(item)}
-              hitSlop={10}
-            >
-              <Ionicons name="close-outline" size={21} color={colors.mutedForeground} />
-            </Pressable>
-          </View>
-        )}
+          );
+        }}
       />
     </View>
   );
@@ -255,7 +343,18 @@ const styles = StyleSheet.create({
   countBadge: { width: 38, height: 38, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   countText: { fontSize: 14, fontWeight: '700' },
   subtitle: { fontSize: 12, lineHeight: 18, marginTop: 8 },
-  filtersList: { flexGrow: 0, marginTop: 19, marginHorizontal: -20 },
+  clearButton: {
+    alignSelf: 'flex-start',
+    minHeight: 34,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 10,
+    marginTop: 12,
+  },
+  clearText: { fontSize: 10, fontWeight: '600' },
+  filtersList: { flexGrow: 0, marginTop: 14, marginHorizontal: -20 },
   filters: { paddingHorizontal: 20, gap: 8 },
   filterButton: {
     minHeight: 36,
@@ -267,7 +366,8 @@ const styles = StyleSheet.create({
   },
   filterText: { fontSize: 10, fontWeight: '600' },
   listContent: { paddingTop: 14, gap: 9 },
-  emptyListContent: { flexGrow: 1, justifyContent: 'center' },
+  sectionLabel: { fontSize: 9, fontWeight: '700', letterSpacing: 1.4, marginTop: 10 },
+  emptySection: { fontSize: 11, paddingVertical: 7, paddingHorizontal: 4 },
   memoryCard: { borderWidth: 1, padding: 12, flexDirection: 'row', alignItems: 'flex-start', gap: 11 },
   memoryIcon: {
     width: 34,
@@ -282,9 +382,7 @@ const styles = StyleSheet.create({
   dateLabel: { fontSize: 9 },
   memoryTitle: { fontSize: 13, lineHeight: 18, fontWeight: '600', marginTop: 7 },
   memoryText: { fontSize: 11, lineHeight: 16, marginTop: 3 },
-  emptyState: { alignItems: 'center', paddingHorizontal: 30, paddingVertical: 40 },
-  emptyTitle: { fontSize: 16, fontWeight: '600', marginTop: 15 },
-  emptyCopy: { fontSize: 11, lineHeight: 17, textAlign: 'center', marginTop: 7, maxWidth: 280 },
   errorCard: { borderWidth: 1, padding: 10, marginTop: 12 },
   errorText: { fontSize: 11 },
+  pressed: { opacity: 0.72, transform: [{ scale: 0.98 }] },
 });

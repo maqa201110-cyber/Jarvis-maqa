@@ -13,7 +13,7 @@ import {
   setActiveModelPath,
   type ActiveModelPath,
 } from '@/services/models/model-files';
-import { getSetting } from '@/services/storage/database';
+import { getSetting } from '@/services/db';
 import {
   isNativeLlmAvailable,
   loadModel as loadLocalModel,

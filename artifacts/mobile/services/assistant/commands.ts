@@ -5,13 +5,10 @@ import * as Linking from 'expo-linking';
 import { Platform } from 'react-native';
 import { readDeviceProfile } from '@/services/device/system';
 import {
-  createMessage,
   createNote,
   createReminder,
-  listMessages,
   listNotes,
   removeNote,
-  type MessageRole,
 } from '@/services/db';
 
 export function normalizeTurkishCommand(input: string): string {
@@ -51,7 +48,18 @@ function addRemovalSpan(
 }
 
 function removeSpans(input: string, spans: Array<{ start: number; end: number }>): string {
-  return spans
+  const mergedSpans = spans
+    .sort((a, b) => a.start - b.start)
+    .reduce<Array<{ start: number; end: number }>>((merged, span) => {
+      const previous = merged[merged.length - 1];
+      if (previous && span.start <= previous.end) {
+        previous.end = Math.max(previous.end, span.end);
+      } else {
+        merged.push({ ...span });
+      }
+      return merged;
+    }, []);
+  return mergedSpans
     .sort((a, b) => b.start - a.start)
     .reduce((text, span) => text.slice(0, span.start) + text.slice(span.end), input)
     .replace(/^[\s,:'-]+|[\s,:'-]+$/g, '')
@@ -275,10 +283,6 @@ function helpText(): string {
   ].join('\n');
 }
 
-function messageRole(value: string): MessageRole {
-  return value === 'assistant' ? 'assistant' : 'user';
-}
-
 export async function runAssistantCommand(rawInput: string): Promise<string | null> {
   const input = rawInput.trim();
   const normalized = normalizeTurkishCommand(input);
@@ -311,12 +315,17 @@ export async function runAssistantCommand(rawInput: string): Promise<string | nu
         .join('\n')}`;
     }
 
-    if (/\b(?:alarm|hatirlat)\b/.test(normalized)) {
+    if (/\b(?:alarm|hatirlat(?:ici)?)\b/.test(normalized)) {
       const schedule = parseSchedule(input, normalized);
       if (!schedule) {
         return 'Saat belirtin. Örnek: “10 dakika sonra su iç hatırlat” veya “Yarın 9’da alarm kur”.';
       }
-      if (/\balarm\b/.test(normalized)) return setSystemAlarm(schedule);
+      if (/\balarm\b/.test(normalized)) {
+        if (/\byarin\b/.test(normalized)) {
+          return 'Saat uygulaması belirli bir güne alarm kuramıyor; yalnızca saati ayarlayabilir.';
+        }
+        return setSystemAlarm(schedule);
+      }
 
       if (Platform.OS === 'web') {
         return 'Hatırlatıcı bildirimleri yalnızca telefonda kurulabilir.';
@@ -360,20 +369,4 @@ export async function runAssistantCommand(rawInput: string): Promise<string | nu
   } catch {
     return 'Komut tamamlanamadı. İzinleri ve cihaz desteğini kontrol edin.';
   }
-}
-
-export async function clearChatHistory(): Promise<void> {
-  await listMessages(0).then(async () => {
-    // Keep this wrapper separate from assistant command dispatch.
-    const { clearMessages } = await import('@/services/db');
-    await clearMessages();
-  });
-}
-
-export async function saveCommandExchange(
-  userText: string,
-  assistantText: string,
-): Promise<void> {
-  await createMessage(messageRole('user'), userText);
-  await createMessage(messageRole('assistant'), assistantText);
 }

@@ -28,7 +28,7 @@ import {
   saveModelPath,
 } from '@/services/models/model-files';
 import { cpuSummary, formatBytes, readDeviceProfile, type DeviceProfile } from '@/services/device/system';
-import { getSetting, setSetting } from '@/services/storage/database';
+import { getSetting, setSetting } from '@/services/db';
 
 function ModelCard({
   model,
