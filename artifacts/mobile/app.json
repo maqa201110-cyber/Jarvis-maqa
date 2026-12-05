@@ -18,7 +18,8 @@
     "android": {
       "permissions": [
         "android.permission.POST_NOTIFICATIONS",
-        "com.android.alarm.permission.SET_ALARM"
+        "com.android.alarm.permission.SET_ALARM",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "web": {

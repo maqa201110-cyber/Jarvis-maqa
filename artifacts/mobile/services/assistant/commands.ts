@@ -266,6 +266,24 @@ async function systemSummary(): Promise<string> {
   return `${profile.modelName} · ${memory} · ${storage} · ${cpu} · ${battery}.`;
 }
 
+async function batterySummary(): Promise<string> {
+  try {
+    const level = await Battery.getBatteryLevelAsync();
+    if (level < 0) return 'Pil bilgisi alınamadı.';
+    return `Pil %${Math.round(level * 100)}.`;
+  } catch {
+    return 'Pil bilgisi alınamadı.';
+  }
+}
+
+function currentTimeSummary(): string {
+  const time = new Date().toLocaleTimeString('tr-TR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return `Şu an saat ${time}.`;
+}
+
 function isHelpCommand(input: string): boolean {
   return /^(?:yardim|help|komutlar)$/.test(input);
 }
@@ -277,6 +295,7 @@ function helpText(): string {
     '• “10 dakika sonra su iç hatırlat”',
     '• “Yarın 9’da toplantı hatırlat”, “18:30’da hatırlat toplantı”',
     '• “Sabah 7’ye alarm kur”, “07:30 alarm”',
+    '• “Pil / Şarj / Batarya”, “Notlarım”, “Sistem”, “Saat”',
     '• “WhatsApp / YouTube / Instagram / Telegram / Haritalar’ı aç”',
     '• “Ayarlar / Telefon / Kamera’yı aç”',
     '• “Sistem durumunu göster” (RAM, işlemci, depolama, pil)',
@@ -290,12 +309,6 @@ export async function runAssistantCommand(rawInput: string): Promise<string | nu
 
   try {
     if (isHelpCommand(normalized)) return helpText();
-
-    const noteMatch = /^(?:not(?:\s+al)?|kaydet)\s*[:,-]?\s*(.+)$/iu.exec(input);
-    if (noteMatch?.[1]) {
-      await createNote(noteMatch[1].trim());
-      return 'Notu kaydettim.';
-    }
 
     const deleteNoteMatch = /^notu\s+sil\s+(\d+)$/.exec(normalized);
     if (deleteNoteMatch) {
@@ -314,6 +327,18 @@ export async function runAssistantCommand(rawInput: string): Promise<string | nu
         .map((note, index) => `${index + 1}. ${note.text}`)
         .join('\n')}`;
     }
+
+    const noteMatch = /^(?:not(?:\s+al)?|kaydet)\b\s*[:,-]?\s*(.+)$/iu.exec(input);
+    if (noteMatch?.[1]) {
+      await createNote(noteMatch[1].trim());
+      return 'Notu kaydettim.';
+    }
+
+    if (/^(?:pil|sarj|batarya)$/.test(normalized)) {
+      return await batterySummary();
+    }
+
+    if (normalized === 'saat') return currentTimeSummary();
 
     if (/\b(?:alarm|hatirlat(?:ici)?)\b/.test(normalized)) {
       const schedule = parseSchedule(input, normalized);
@@ -349,8 +374,9 @@ export async function runAssistantCommand(rawInput: string): Promise<string | nu
     }
 
     if (
-      /\b(?:sistem|cihaz|ram|depolama|pil)\b/.test(normalized) &&
-      /\b(?:durum|durumunu|bilgi|kontrol|goster|ne kadar)\b/.test(normalized)
+      normalized === 'sistem' ||
+      (/\b(?:sistem|cihaz|ram|depolama|pil)\b/.test(normalized) &&
+        /\b(?:durum|durumunu|bilgi|kontrol|goster|ne kadar)\b/.test(normalized))
     ) {
       return await systemSummary();
     }

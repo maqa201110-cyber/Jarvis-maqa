@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Platform,
   Pressable,
@@ -30,6 +31,13 @@ import {
   stopGeneration,
   stripThinkingBlocks,
 } from '@/services/llm';
+import {
+  hasTurkishSpeechVoice,
+  loadSpeechPreference,
+  saveSpeechPreference,
+  speakTurkishText,
+  stopSpeaking,
+} from '@/services/speech';
 import * as Haptics from 'expo-haptics';
 
 const QUICK_COMMANDS = ['Sistem durumu', 'Yardım', 'Not al'];
@@ -127,8 +135,110 @@ export default function AssistantScreen() {
   const [continueMessageId, setContinueMessageId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [speechEnabled, setSpeechEnabled] = useState(false);
+  const [speechPreferenceReady, setSpeechPreferenceReady] = useState(false);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const stopRequestedRef = useRef(false);
+  const speechEnabledRef = useRef(false);
+  const speechTogglePendingRef = useRef(false);
+  const speechRequestVersionRef = useRef(0);
+  const missingTurkishVoiceWarnedRef = useRef(false);
+
+  const stopCurrentSpeech = useCallback(() => {
+    speechRequestVersionRef.current += 1;
+    void stopSpeaking();
+  }, []);
+
+  const showMissingTurkishVoiceWarning = useCallback(() => {
+    if (missingTurkishVoiceWarnedRef.current) return;
+    missingTurkishVoiceWarnedRef.current = true;
+    Alert.alert(
+      'Türkçe ses gerekli',
+      'Telefonda Türkçe ses paketi yok. Ayarlar → Google metin okuma → ses verisini yükle.',
+    );
+  }, []);
+
+  const speakCompletedReply = useCallback(
+    async (text: string) => {
+      if (!speechEnabledRef.current || !text.trim()) return;
+      const requestVersion = speechRequestVersionRef.current;
+      try {
+        const hasTurkishVoice = await hasTurkishSpeechVoice();
+        if (
+          !speechEnabledRef.current ||
+          requestVersion !== speechRequestVersionRef.current
+        ) {
+          return;
+        }
+        if (!hasTurkishVoice) {
+          showMissingTurkishVoiceWarning();
+          return;
+        }
+        speakTurkishText(text);
+      } catch {
+        setError('Türkçe sesler kontrol edilemedi.');
+      }
+    },
+    [showMissingTurkishVoiceWarning],
+  );
+
+  const toggleSpeech = async () => {
+    if (!speechPreferenceReady || speechTogglePendingRef.current) return;
+    speechTogglePendingRef.current = true;
+    const enabled = !speechEnabledRef.current;
+    speechEnabledRef.current = enabled;
+    setSpeechEnabled(enabled);
+    setError(null);
+
+    if (!enabled) stopCurrentSpeech();
+
+    try {
+      await saveSpeechPreference(enabled);
+    } catch {
+      setError('Sesli yanıt tercihi kaydedilemedi.');
+    }
+    speechTogglePendingRef.current = false;
+
+    if (enabled && speechEnabledRef.current) {
+      try {
+        const hasTurkishVoice = await hasTurkishSpeechVoice();
+        if (speechEnabledRef.current && !hasTurkishVoice) {
+          showMissingTurkishVoiceWarning();
+        }
+      } catch {
+        setError('Türkçe sesler kontrol edilemedi.');
+      }
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    const loadPreference = async () => {
+      try {
+        const enabled = await loadSpeechPreference();
+        if (!active) return;
+        speechEnabledRef.current = enabled;
+        setSpeechEnabled(enabled);
+        if (enabled) {
+          const hasTurkishVoice = await hasTurkishSpeechVoice();
+          if (active && speechEnabledRef.current && !hasTurkishVoice) {
+            showMissingTurkishVoiceWarning();
+          }
+        }
+      } catch {
+        if (active) setError('Sesli yanıt tercihi yüklenemedi.');
+      } finally {
+        if (active) setSpeechPreferenceReady(true);
+      }
+    };
+
+    void loadPreference();
+    return () => {
+      active = false;
+      speechEnabledRef.current = false;
+      stopCurrentSpeech();
+    };
+  }, [showMissingTurkishVoiceWarning, stopCurrentSpeech]);
 
   useFocusEffect(
     useCallback(() => {
@@ -197,6 +307,9 @@ export default function AssistantScreen() {
             message.id === liveMessage.id ? assistantMessage : message,
           ),
         );
+        if (!result.wasCutOff && !stopRequestedRef.current) {
+          void speakCompletedReply(finalText);
+        }
         setContinueMessageId(
           result.wasCutOff && !stopRequestedRef.current ? assistantMessage.id : null,
         );
@@ -235,6 +348,7 @@ export default function AssistantScreen() {
   const send = async (value = draft) => {
     const content = value.trim();
     if (!content || busy) return;
+    stopCurrentSpeech();
     const history = messages.slice(-6);
     setDraft('');
     setBusy(true);
@@ -249,6 +363,7 @@ export default function AssistantScreen() {
       if (reply !== null) {
         const assistantMessage = await createMessage('assistant', reply);
         setMessages((current) => [...current, assistantMessage]);
+        void speakCompletedReply(reply);
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         return;
       }
@@ -262,6 +377,7 @@ export default function AssistantScreen() {
               : 'Serbest sohbet için Modeller sekmesinden bir model indirin ve yükleyin.';
         const assistantMessage = await createMessage('assistant', guidance);
         setMessages((current) => [...current, assistantMessage]);
+        void speakCompletedReply(guidance);
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         return;
       }
@@ -282,6 +398,7 @@ export default function AssistantScreen() {
 
   const continueGeneration = async (messageId: string) => {
     if (busy || modelRuntime.state !== 'loaded') return;
+    stopCurrentSpeech();
     const messageIndex = messages.findIndex((message) => message.id === messageId);
     if (messageIndex < 0) return;
 
@@ -481,6 +598,26 @@ export default function AssistantScreen() {
             editable={!busy}
           />
           <Pressable
+            accessibilityRole="switch"
+            accessibilityLabel={`Sesli yanıt ${speechEnabled ? 'açık' : 'kapalı'}`}
+            accessibilityHint="Asistan yanıtlarını Türkçe sesle okur"
+            accessibilityState={{ checked: speechEnabled, disabled: !speechPreferenceReady }}
+            testID="toggle-speech"
+            disabled={!speechPreferenceReady}
+            onPress={() => void toggleSpeech()}
+            style={({ pressed }) => [styles.speechToggle, pressed && styles.pressed]}
+            hitSlop={8}
+          >
+            <Ionicons
+              name={speechEnabled ? 'volume-high-outline' : 'volume-mute-outline'}
+              size={22}
+              color={speechEnabled ? colors.cyan : colors.mutedForeground}
+            />
+            <Text style={[styles.speechToggleText, { color: colors.secondaryForeground }]}>
+              Sesli yanıt
+            </Text>
+          </Pressable>
+          <Pressable
             accessibilityRole="button"
             accessibilityLabel={isGenerating ? 'Yanıtı durdur' : 'Komutu gönder'}
             testID={isGenerating ? 'stop-generation' : 'send-command'}
@@ -628,6 +765,15 @@ const styles = StyleSheet.create({
     borderRadius: 18,
   },
   input: { flex: 1, fontSize: 14, lineHeight: 20, paddingTop: 14, paddingBottom: 12, maxHeight: 98 },
+  speechToggle: {
+    height: 36,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+    gap: 3,
+  },
+  speechToggleText: { fontSize: 8, fontWeight: '600' },
   footerNote: { fontSize: 9, textAlign: 'center', marginTop: 8, letterSpacing: 0.3 },
   pressed: { opacity: 0.72, transform: [{ scale: 0.98 }] },
 });

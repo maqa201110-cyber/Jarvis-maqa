@@ -22,13 +22,26 @@ import {
 } from '@/services/models/catalog';
 import {
   deleteModel,
+  deleteWhisperModel as deleteWhisperModelFile,
   downloadModel,
+  downloadWhisperModel,
+  getWhisperModelPath,
   getSavedModelPath,
   isModelDownloaded,
+  isWhisperModelDownloaded,
   saveModelPath,
+  saveWhisperModelPath,
+  WHISPER_MODEL_OPTIONS,
+  type WhisperModelAsset,
 } from '@/services/models/model-files';
 import { cpuSummary, formatBytes, readDeviceProfile, type DeviceProfile } from '@/services/device/system';
 import { getSetting, setSetting } from '@/services/db';
+import {
+  isWhisperNativeAvailable,
+  isWhisperReady,
+  loadWhisper,
+  releaseWhisper,
+} from '../../src/services/whisper';
 
 function ModelCard({
   model,
@@ -36,6 +49,7 @@ function ModelCard({
   recommended,
   downloaded,
   canDownload,
+  storageInsufficient,
   progress,
   downloading,
   onSelect,
@@ -47,6 +61,7 @@ function ModelCard({
   recommended: boolean;
   downloaded: boolean;
   canDownload: boolean;
+  storageInsufficient: boolean;
   progress: number | null;
   downloading: boolean;
   onSelect: () => void;
@@ -112,9 +127,131 @@ function ModelCard({
           </Pressable>
         </View>
       ) : (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            testID={`download-model-${model.id}`}
+            onPress={onDownload}
+            disabled={!canDownload}
+            style={({ pressed }) => [
+              styles.downloadButton,
+              { borderColor: canDownload ? colors.cyanDim : colors.border },
+              !canDownload && styles.disabled,
+              pressed && canDownload && styles.pressed,
+            ]}
+          >
+            <Ionicons name="download-outline" size={15} color={canDownload ? colors.cyan : colors.mutedForeground} />
+            <Text style={[styles.downloadButtonText, { color: canDownload ? colors.cyan : colors.mutedForeground }]}>
+              {Platform.OS === 'web' ? 'Telefon önizlemesinde indir' : canDownload ? 'Modeli indir' : 'Depolama yetersiz'}
+            </Text>
+          </Pressable>
+          {storageInsufficient ? (
+            <Text style={[styles.storageHint, { color: colors.warning }]}>
+              Önce başka bir modeli sil
+            </Text>
+          ) : null}
+        </>
+      )}
+    </View>
+  );
+}
+
+function WhisperModelCard({
+  model,
+  storageFallback,
+  downloaded,
+  downloading,
+  progress,
+  canDownload,
+  storageInsufficient,
+  nativeAvailable,
+  ready,
+  onDownload,
+  onDelete,
+}: {
+  model: WhisperModelAsset;
+  storageFallback: boolean;
+  downloaded: boolean;
+  downloading: boolean;
+  progress: number | null;
+  canDownload: boolean;
+  storageInsufficient: boolean;
+  nativeAvailable: boolean | null;
+  ready: boolean;
+  onDownload: () => void;
+  onDelete: () => void;
+}) {
+  const colors = useColors();
+  return (
+    <View style={[styles.modelCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+      <View style={styles.modelTopline}>
+        <View style={styles.modelNameBody}>
+          <Text style={[styles.modelName, { color: colors.foreground }]}>
+            Ses tanıma (Whisper)
+          </Text>
+          <Text style={[styles.modelSub, { color: colors.mutedForeground }]}>
+            {model.label} · Türkçe · {formatBytes(model.fileBytes, 0)}
+          </Text>
+        </View>
+        {nativeAvailable === false ? (
+          <View style={[styles.recommendedBadge, { backgroundColor: colors.accent }]}>
+            <Text style={[styles.recommendedText, { color: colors.warning }]}>NATIVE GEREKİR</Text>
+          </View>
+        ) : ready ? (
+          <View style={[styles.recommendedBadge, { backgroundColor: colors.accent }]}>
+            <Text style={[styles.recommendedText, { color: colors.success }]}>WHISPER HAZIR</Text>
+          </View>
+        ) : null}
+      </View>
+      <Text style={[styles.modelRepo, { color: colors.mutedForeground }]}>
+        ggerganov/whisper.cpp · Çevrimdışı Türkçe model
+      </Text>
+      <Text style={[styles.whisperFootnote, { color: colors.mutedForeground }]}>
+        Bu adım modeli indirip belleğe hazırlar; mikrofon ve kayıt sonraki parçadır.
+      </Text>
+      {storageFallback ? (
+        <Text style={[styles.storageHint, { color: colors.warning }]}>
+          Depolama az olduğu için Base modeli seçildi.
+        </Text>
+      ) : null}
+      {downloading ? (
+        <View style={styles.downloadStatus}>
+          <ActivityIndicator size="small" color={colors.cyan} />
+          <Text style={[styles.downloadText, { color: colors.cyan }]}>
+            {progress === null ? 'İndiriliyor…' : `İndiriliyor · ${Math.round(progress * 100)}%`}
+          </Text>
+          {progress !== null ? (
+            <View style={[styles.progressTrack, { backgroundColor: colors.secondary }]}>
+              <View
+                style={[
+                  styles.progressFill,
+                  { width: `${Math.max(2, progress * 100)}%`, backgroundColor: colors.cyan },
+                ]}
+              />
+            </View>
+          ) : null}
+        </View>
+      ) : downloaded ? (
+        <View style={styles.modelActions}>
+          <View style={styles.installedLabel}>
+            <Ionicons name="checkmark-circle" size={15} color={colors.success} />
+            <Text style={[styles.downloadText, { color: colors.success }]}>Cihaza indirildi</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Whisper modelini kaldır"
+            testID="delete-whisper-model"
+            onPress={onDelete}
+            hitSlop={10}
+          >
+            <Ionicons name="trash-outline" size={17} color={colors.mutedForeground} />
+          </Pressable>
+        </View>
+      ) : (
         <Pressable
           accessibilityRole="button"
-          testID={`download-model-${model.id}`}
+          accessibilityLabel={`${model.label} Whisper modelini indir`}
+          testID="download-whisper-model"
           onPress={onDownload}
           disabled={!canDownload}
           style={({ pressed }) => [
@@ -124,12 +261,30 @@ function ModelCard({
             pressed && canDownload && styles.pressed,
           ]}
         >
-          <Ionicons name="download-outline" size={15} color={canDownload ? colors.cyan : colors.mutedForeground} />
-          <Text style={[styles.downloadButtonText, { color: canDownload ? colors.cyan : colors.mutedForeground }]}>
-            {Platform.OS === 'web' ? 'Telefon önizlemesinde indir' : canDownload ? 'Modeli indir' : 'Depolama yetersiz'}
+          <Ionicons
+            name="download-outline"
+            size={15}
+            color={canDownload ? colors.cyan : colors.mutedForeground}
+          />
+          <Text
+            style={[
+              styles.downloadButtonText,
+              { color: canDownload ? colors.cyan : colors.mutedForeground },
+            ]}
+          >
+            {Platform.OS === 'web'
+              ? 'Telefonda indir'
+              : canDownload
+                ? 'Whisper modelini indir'
+                : 'Depolama yetersiz'}
           </Text>
         </Pressable>
       )}
+      {storageInsufficient && !downloaded && !downloading ? (
+        <Text style={[styles.storageHint, { color: colors.warning }]}>
+          Bu model için daha fazla boş alan gerekiyor.
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -145,19 +300,47 @@ export default function ModelManagerScreen() {
     modelId: string;
     progress: number | null;
   } | null>(null);
+  const [whisperDownloadedModel, setWhisperDownloadedModel] =
+    useState<WhisperModelAsset | null>(null);
+  const [whisperDownloadState, setWhisperDownloadState] = useState<{
+    modelId: WhisperModelAsset['id'];
+    progress: number | null;
+  } | null>(null);
+  const [whisperNativeAvailable, setWhisperNativeAvailable] = useState<boolean | null>(null);
+  const [whisperReady, setWhisperReady] = useState(false);
+  const [whisperError, setWhisperError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = async () => {
-    const [device, savedSelection] = await Promise.all([
+    const [device, savedSelection, whisperPath] = await Promise.all([
       readDeviceProfile(),
       getSetting('selectedModelId'),
+      getWhisperModelPath(),
     ]);
     setProfile(device);
     setSelectedId(savedSelection ?? recommendedModel(device).id);
     setDownloaded(
       Object.fromEntries(MODEL_CATALOG.map((model) => [model.id, isModelDownloaded(model)])),
     );
+    const downloadedWhisperModel =
+      WHISPER_MODEL_OPTIONS.find(
+        (model) =>
+          isWhisperModelDownloaded(model) &&
+          whisperPath?.endsWith(`/${model.fileName}`),
+      ) ??
+      WHISPER_MODEL_OPTIONS.find((model) => isWhisperModelDownloaded(model)) ??
+      null;
+    setWhisperDownloadedModel(downloadedWhisperModel);
+    const nativeAvailable = isWhisperNativeAvailable();
+    setWhisperNativeAvailable(nativeAvailable);
+    if (whisperPath && nativeAvailable) {
+      const loaded = await loadWhisper(whisperPath);
+      setWhisperReady(loaded && isWhisperReady());
+      if (!loaded) setWhisperError('Whisper bağlamı yüklenemedi. Modeli yeniden indirin.');
+    } else {
+      setWhisperReady(isWhisperReady());
+    }
   };
 
   useEffect(() => {
@@ -268,6 +451,91 @@ export default function ModelManagerScreen() {
     ]);
   };
 
+  const freeStorageBytes = profile?.freeStorageBytes ?? null;
+  const smallWhisperModel = WHISPER_MODEL_OPTIONS[0]!;
+  const baseWhisperModel = WHISPER_MODEL_OPTIONS[1]!;
+  const whisperStorageFallback =
+    freeStorageBytes !== null &&
+    freeStorageBytes < smallWhisperModel.minimumFreeBytes &&
+    !whisperDownloadedModel;
+  const whisperModel =
+    whisperDownloadedModel ??
+    (whisperStorageFallback ? baseWhisperModel : smallWhisperModel);
+  const whisperStorageInsufficient =
+    freeStorageBytes === null ||
+    freeStorageBytes < whisperModel.minimumFreeBytes;
+  const canDownloadWhisper =
+    Platform.OS !== 'web' && !whisperStorageInsufficient;
+
+  const installWhisperModel = async () => {
+    if (!canDownloadWhisper) {
+      setWhisperError('Whisper modeli için yeterli boş depolama alanı yok.');
+      return;
+    }
+    setWhisperError(null);
+    setNotice(null);
+    setWhisperDownloadState({ modelId: whisperModel.id, progress: 0 });
+    try {
+      const path = await downloadWhisperModel(whisperModel, (progress) => {
+        setWhisperDownloadState({ modelId: whisperModel.id, progress });
+      });
+      await saveWhisperModelPath(path);
+      setWhisperDownloadedModel(whisperModel);
+      const nativeAvailable = isWhisperNativeAvailable();
+      setWhisperNativeAvailable(nativeAvailable);
+      const loaded = await loadWhisper(path);
+      setWhisperReady(loaded && isWhisperReady());
+      if (loaded) {
+        setNotice('Whisper modeli belleğe hazır. Mikrofon ve kayıt bu aşamada eklenmedi.');
+      } else if (!nativeAvailable) {
+        setNotice('Whisper modeli indirildi; kullanmak için native uygulama gerekir.');
+      } else {
+        setWhisperError('Whisper bağlamı yüklenemedi. Modeli yeniden indirin.');
+      }
+      await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } catch {
+      setWhisperError('Whisper modeli indirilemedi. İnternet bağlantısını ve boş alanı kontrol edin.');
+    } finally {
+      setWhisperDownloadState(null);
+    }
+  };
+
+  const confirmWhisperDownload = () => {
+    Alert.alert(
+      'Whisper modelini indir?',
+      `${whisperModel.fileName} yaklaşık ${formatBytes(whisperModel.fileBytes, 0)} alan kullanır.`,
+      [
+        { text: 'Vazgeç', style: 'cancel' },
+        { text: 'İndir', onPress: () => void installWhisperModel() },
+      ],
+    );
+  };
+
+  const confirmWhisperDelete = () => {
+    const remove = async () => {
+      try {
+        await releaseWhisper();
+        await deleteWhisperModelFile(whisperModel);
+        setWhisperDownloadedModel(null);
+        setWhisperReady(false);
+        setWhisperError(null);
+        setNotice(`${whisperModel.label} Whisper modeli bu cihazdan kaldırıldı.`);
+        const device = await readDeviceProfile();
+        setProfile(device);
+      } catch {
+        setWhisperError('Whisper modeli kaldırılamadı. Lütfen tekrar deneyin.');
+      }
+    };
+    if (Platform.OS === 'web') {
+      void remove();
+      return;
+    }
+    Alert.alert('Whisper modelini kaldır?', 'İndirilen model dosyası cihazdan silinir.', [
+      { text: 'Vazgeç', style: 'cancel' },
+      { text: 'Kaldır', style: 'destructive', onPress: () => void remove() },
+    ]);
+  };
+
   const bottomInset = Platform.OS === 'web' ? 42 : Math.max(insets.bottom, 16) + 18;
 
   return (
@@ -340,6 +608,11 @@ export default function ModelManagerScreen() {
             recommended={recommendedModel(profile).id === model.id}
             downloaded={Boolean(downloaded[model.id])}
             canDownload={Boolean(profile && canDownloadModel(model, profile))}
+            storageInsufficient={Boolean(
+              profile &&
+                profile.freeStorageBytes !== null &&
+                profile.freeStorageBytes < model.minimumFreeBytes,
+            )}
             progress={downloadState?.modelId === model.id ? downloadState.progress : null}
             downloading={downloadState?.modelId === model.id}
             onSelect={() => void selectModel(model)}
@@ -347,6 +620,32 @@ export default function ModelManagerScreen() {
             onDelete={() => confirmDelete(model)}
           />
         ))}
+      </View>
+
+      <View style={styles.whisperSection}>
+        <WhisperModelCard
+          model={whisperModel}
+          storageFallback={whisperStorageFallback}
+          downloaded={Boolean(whisperDownloadedModel)}
+          downloading={whisperDownloadState?.modelId === whisperModel.id}
+          progress={
+            whisperDownloadState?.modelId === whisperModel.id
+              ? whisperDownloadState.progress
+              : null
+          }
+          canDownload={canDownloadWhisper}
+          storageInsufficient={whisperStorageInsufficient}
+          nativeAvailable={whisperNativeAvailable}
+          ready={whisperReady}
+          onDownload={confirmWhisperDownload}
+          onDelete={confirmWhisperDelete}
+        />
+        {whisperError ? (
+          <View style={[styles.noticeBox, { borderColor: colors.destructive }]}>
+            <Ionicons name="alert-circle-outline" size={16} color={colors.destructive} />
+            <Text style={[styles.noticeText, { color: colors.destructive }]}>{whisperError}</Text>
+          </View>
+        ) : null}
       </View>
 
       {error || modelRuntime.loadError ? (
@@ -423,6 +722,7 @@ const styles = StyleSheet.create({
   sectionCaption: { fontSize: 9 },
   downloadNotice: { fontSize: 10, lineHeight: 15, marginTop: 6 },
   modelList: { gap: 9, marginTop: 12 },
+  whisperSection: { marginTop: 20, gap: 8 },
   modelCard: { borderWidth: 1, padding: 13 },
   modelTopline: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   modelNameGroup: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
@@ -431,6 +731,7 @@ const styles = StyleSheet.create({
   radioDot: { width: 7, height: 7, borderRadius: 4 },
   modelName: { fontSize: 13, fontWeight: '600' },
   modelSub: { fontSize: 9, marginTop: 4 },
+  whisperFootnote: { fontSize: 9, lineHeight: 14, marginTop: 9 },
   recommendedBadge: { paddingHorizontal: 7, paddingVertical: 4 },
   recommendedText: { fontSize: 7, letterSpacing: 0.8, fontWeight: '700' },
   selectArea: { paddingLeft: 27, paddingTop: 9, paddingBottom: 8 },
@@ -445,6 +746,7 @@ const styles = StyleSheet.create({
     marginTop: 5,
   },
   downloadButtonText: { fontSize: 10, fontWeight: '600' },
+  storageHint: { fontSize: 9, lineHeight: 13, marginTop: 6, paddingLeft: 27 },
   disabled: { opacity: 0.55 },
   pressed: { opacity: 0.72, transform: [{ scale: 0.99 }] },
   downloadStatus: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 27 },

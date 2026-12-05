@@ -30,6 +30,19 @@ export const MODEL_CATALOG: LocalModel[] = [
     minimumFreeBytes: 1_300_000_000,
   },
   {
+    id: 'qwen35-2b-q4km',
+    label: 'Qwen 3.5 · 2B',
+    parameterCount: '2B',
+    quantization: 'Q4_K_M',
+    repository: 'unsloth/Qwen3.5-2B-GGUF',
+    fileName: 'Qwen3.5-2B-Q4_K_M.gguf',
+    downloadUrl:
+      'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf?download=true',
+    fileBytes: 1_280_835_840,
+    minimumRamBytes: 4 * GIB,
+    minimumFreeBytes: 1_800_000_000,
+  },
+  {
     id: 'qwen35-4b-q4km',
     label: 'Qwen 3.5 · 4B',
     parameterCount: '4B',
@@ -46,20 +59,27 @@ export const MODEL_CATALOG: LocalModel[] = [
 
 export function recommendedModel(profile: DeviceProfile | null): LocalModel {
   const fallback = MODEL_CATALOG[0];
-  const larger = MODEL_CATALOG[1];
-  if (!fallback || !larger || !profile) return fallback!;
+  if (!fallback || !profile) return fallback!;
 
   const has64BitCpu = profile.cpuArchitectures.some((item) =>
     /arm64|aarch64|x86_64|x86-64/i.test(item),
   );
-  const enoughMemory =
-    profile.totalMemoryBytes !== null &&
-    profile.totalMemoryBytes >= larger.minimumRamBytes;
-  const enoughStorage =
-    profile.freeStorageBytes !== null &&
-    profile.freeStorageBytes >= larger.minimumFreeBytes;
+  const totalMemoryBytes = profile.totalMemoryBytes;
+  const freeStorageBytes = profile.freeStorageBytes;
+  if (
+    !has64BitCpu ||
+    totalMemoryBytes === null ||
+    freeStorageBytes === null
+  ) {
+    return fallback;
+  }
 
-  return has64BitCpu && enoughMemory && enoughStorage ? larger : fallback;
+  const eligibleModels = MODEL_CATALOG.filter(
+    (model) =>
+      totalMemoryBytes >= model.minimumRamBytes &&
+      freeStorageBytes >= model.minimumFreeBytes,
+  );
+  return eligibleModels[eligibleModels.length - 1] ?? fallback;
 }
 
 export function canDownloadModel(
