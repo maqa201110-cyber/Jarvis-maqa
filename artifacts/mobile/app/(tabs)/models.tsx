@@ -207,7 +207,7 @@ function WhisperModelCard({
         ggerganov/whisper.cpp · Çevrimdışı Türkçe model
       </Text>
       <Text style={[styles.whisperFootnote, { color: colors.mutedForeground }]}>
-        Bu adım modeli indirip belleğe hazırlar; mikrofon ve kayıt sonraki parçadır.
+        Konuşmanı çevrimdışı Türkçe yazıya çevirir. Asistan ekranındaki mikrofon düğmesi bu modeli kullanır.
       </Text>
       {storageFallback ? (
         <Text style={[styles.storageHint, { color: colors.warning }]}>
@@ -486,7 +486,7 @@ export default function ModelManagerScreen() {
       const loaded = await loadWhisper(path);
       setWhisperReady(loaded && isWhisperReady());
       if (loaded) {
-        setNotice('Whisper modeli belleğe hazır. Mikrofon ve kayıt bu aşamada eklenmedi.');
+        setNotice('Whisper modeli hazır. Asistan ekranındaki mikrofon düğmesiyle konuşabilirsin.');
       } else if (!nativeAvailable) {
         setNotice('Whisper modeli indirildi; kullanmak için native uygulama gerekir.');
       } else {

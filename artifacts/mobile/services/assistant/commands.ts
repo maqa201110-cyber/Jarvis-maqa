@@ -184,21 +184,35 @@ async function setSystemAlarm(schedule: ParsedSchedule): Promise<string> {
 }
 
 async function openRequestedApp(target: string): Promise<string | null> {
-  const apps: Array<{ names: string[]; label: string; url: string }> = [
+  const apps: Array<{ names: string[]; label: string; url: string; fallbacks?: string[] }> = [
     { names: ['whatsapp'], label: 'WhatsApp', url: 'whatsapp://send' },
     { names: ['youtube'], label: 'YouTube', url: 'youtube://' },
     { names: ['instagram'], label: 'Instagram', url: 'instagram://app' },
     { names: ['telegram'], label: 'Telegram', url: 'tg://' },
     { names: ['haritalar', 'maps'], label: 'Haritalar', url: 'geo:0,0?q=' },
+    {
+      names: ['tiktok', 'tik tok'],
+      label: 'TikTok',
+      url: 'snssdk1233://',
+      fallbacks: ['tiktok://', 'snssdk1180://'],
+    },
+    { names: ['spotify'], label: 'Spotify', url: 'spotify://' },
+    { names: ['snapchat'], label: 'Snapchat', url: 'snapchat://' },
+    { names: ['facebook'], label: 'Facebook', url: 'fb://' },
+    { names: ['twitter'], label: 'X (Twitter)', url: 'twitter://' },
+    { names: ['netflix'], label: 'Netflix', url: 'nflx://' },
   ];
   const app = apps.find(({ names }) => names.some((name) => target.includes(name)));
   if (app) {
-    try {
-      await Linking.openURL(app.url);
-      return `${app.label} açılıyor.`;
-    } catch {
-      return `Açılamadı: ${app.label} yüklü olmayabilir.`;
+    for (const candidate of [app.url, ...(app.fallbacks ?? [])]) {
+      try {
+        await Linking.openURL(candidate);
+        return `${app.label} açılıyor.`;
+      } catch {
+        // Sıradaki adresi dene.
+      }
     }
+    return `Açılamadı: ${app.label} yüklü olmayabilir.`;
   }
 
   if (target.includes('ayarlar') || target.includes('settings')) {
@@ -296,7 +310,7 @@ function helpText(): string {
     '• “Yarın 9’da toplantı hatırlat”, “18:30’da hatırlat toplantı”',
     '• “Sabah 7’ye alarm kur”, “07:30 alarm”',
     '• “Pil / Şarj / Batarya”, “Notlarım”, “Sistem”, “Saat”',
-    '• “WhatsApp / YouTube / Instagram / Telegram / Haritalar’ı aç”',
+    '• “WhatsApp / YouTube / Instagram / TikTok / Spotify / Telegram / Haritalar’ı aç”',
     '• “Ayarlar / Telefon / Kamera’yı aç”',
     '• “Sistem durumunu göster” (RAM, işlemci, depolama, pil)',
   ].join('\n');

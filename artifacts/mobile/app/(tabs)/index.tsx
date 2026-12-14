@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'rea
 import {
   ActivityIndicator,
   Alert,
+  Animated,
+  Easing,
   FlatList,
+  Keyboard,
   Platform,
   Pressable,
   StyleSheet,
@@ -39,13 +42,166 @@ import {
   stopSpeaking,
 } from '@/services/speech';
 import * as Haptics from 'expo-haptics';
+import {
+  cancelListening,
+  finishListening,
+  isVoiceInputAvailable,
+  setListeningLevelHandler,
+  startListening,
+} from '../../src/services/voice';
 
 const QUICK_COMMANDS = ['Sistem durumu', 'Yardım', 'Not al'];
 
-function CoreVisual({ color }: { color: string }) {
+type VoiceState = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
+
+const VOICE_STATE_META: Record<VoiceState, { label: string; period: number; scale: number }> = {
+  idle: { label: 'HAZIR', period: 2800, scale: 1.08 },
+  listening: { label: 'DİNLİYORUM', period: 700, scale: 1.28 },
+  transcribing: { label: 'ÇÖZÜMLÜYORUM', period: 950, scale: 1.14 },
+  thinking: { label: 'DÜŞÜNÜYORUM', period: 1150, scale: 1.18 },
+  speaking: { label: 'KONUŞUYORUM', period: 560, scale: 1.2 },
+};
+
+function stateColor(state: VoiceState, colors: ReturnType<typeof useColors>): string {
+  switch (state) {
+    case 'listening':
+      return colors.destructive;
+    case 'transcribing':
+      return colors.warning;
+    case 'speaking':
+      return colors.success;
+    default:
+      return colors.cyan;
+  }
+}
+
+function useVoicePulse(state: VoiceState): Animated.Value {
+  const [pulse] = useState(() => new Animated.Value(0));
+  useEffect(() => {
+    const half = VOICE_STATE_META[state].period / 2;
+    pulse.setValue(0);
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, {
+          toValue: 1,
+          duration: half,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulse, {
+          toValue: 0,
+          duration: half,
+          easing: Easing.inOut(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse, state]);
+  return pulse;
+}
+
+function StatusOrb({ state, size = 30 }: { state: VoiceState; size?: number }) {
+  const colors = useColors();
+  const pulse = useVoicePulse(state);
+  const tint = stateColor(state, colors);
+  const scale = pulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, VOICE_STATE_META[state].scale],
+  });
+  const ringOpacity = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.9, 0.25] });
+  return (
+    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
+      <Animated.View
+        style={{
+          position: 'absolute',
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          borderWidth: 1.5,
+          borderColor: tint,
+          opacity: ringOpacity,
+          transform: [{ scale }],
+        }}
+      />
+      <View
+        style={{
+          width: size * 0.34,
+          height: size * 0.34,
+          borderRadius: size * 0.17,
+          backgroundColor: tint,
+        }}
+      />
+    </View>
+  );
+}
+
+const BAR_COUNT = 23;
+
+function barShape(index: number): number {
+  const center = (BAR_COUNT - 1) / 2;
+  const envelope = 1 - Math.abs(index - center) / (center + 1);
+  const jitter = 0.55 + 0.45 * Math.abs(Math.sin(index * 2.399));
+  return envelope * jitter;
+}
+
+function VoiceBars({ state, level }: { state: VoiceState; level: number }) {
+  const colors = useColors();
+  const pulse = useVoicePulse(state);
+  const tint = stateColor(state, colors);
+  const energy =
+    state === 'listening'
+      ? Math.max(0.2, level)
+      : state === 'speaking'
+        ? 0.85
+        : state === 'thinking'
+          ? 0.55
+          : state === 'transcribing'
+            ? 0.4
+            : 0.1;
+  return (
+    <View
+      style={styles.barsRow}
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+    >
+      {Array.from({ length: BAR_COUNT }, (_, index) => {
+        const shape = barShape(index);
+        const low = 0.1 + 0.05 * shape;
+        const high = Math.max(low + 0.05, Math.min(1, 0.1 + energy * shape * 1.15));
+        const mid = (low + high) / 2;
+        const phase = index % 3;
+        const scaleY =
+          phase === 0
+            ? pulse.interpolate({ inputRange: [0, 1], outputRange: [low, high] })
+            : phase === 1
+              ? pulse.interpolate({ inputRange: [0, 1], outputRange: [high, low] })
+              : pulse.interpolate({ inputRange: [0, 0.5, 1], outputRange: [mid, low, high] });
+        return (
+          <Animated.View
+            key={index}
+            style={[styles.bar, { backgroundColor: tint, transform: [{ scaleY }] }]}
+          />
+        );
+      })}
+    </View>
+  );
+}
+
+function CoreVisual({ state, size = 178 }: { state: VoiceState; size?: number }) {
+  const colors = useColors();
+  const pulse = useVoicePulse(state);
+  const color = stateColor(state, colors);
+  const meta = VOICE_STATE_META[state];
+  const scale = pulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1 + (meta.scale - 1) * 0.5],
+  });
   return (
     <View style={styles.coreWrap} accessibilityLabel="JARVIS çevrimdışı çekirdeği">
-      <Svg width={178} height={178} viewBox="0 0 178 178">
+      <Animated.View style={{ transform: [{ scale }] }}>
+      <Svg width={size} height={size} viewBox="0 0 178 178">
         <Circle cx="89" cy="89" r="77" fill="none" stroke={color} strokeOpacity="0.16" strokeWidth="1" />
         <Circle cx="89" cy="89" r="62" fill="none" stroke={color} strokeOpacity="0.34" strokeWidth="1" strokeDasharray="3 7" />
         <Circle cx="89" cy="89" r="45" fill="none" stroke={color} strokeOpacity="0.66" strokeWidth="1.5" />
@@ -58,9 +214,12 @@ function CoreVisual({ color }: { color: string }) {
         <Circle cx="89" cy="27" r="2.5" fill={color} />
         <Circle cx="151" cy="89" r="2.5" fill={color} />
       </Svg>
+      </Animated.View>
       <View style={styles.coreCaption}>
         <View style={[styles.liveDot, { backgroundColor: color }]} />
-        <Text style={[styles.coreCaptionText, { color }]}>YEREL KOMUTLAR HAZIR</Text>
+        <Text style={[styles.coreCaptionText, { color }]}>
+          {state === 'idle' ? 'YEREL KOMUTLAR HAZIR' : meta.label}
+        </Text>
       </View>
     </View>
   );
@@ -137,6 +296,12 @@ export default function AssistantScreen() {
   const [error, setError] = useState<string | null>(null);
   const [speechEnabled, setSpeechEnabled] = useState(false);
   const [speechPreferenceReady, setSpeechPreferenceReady] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const [level, setLevel] = useState(0);
+  const voiceInputAvailable = isVoiceInputAvailable();
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const stopRequestedRef = useRef(false);
   const speechEnabledRef = useRef(false);
@@ -146,6 +311,7 @@ export default function AssistantScreen() {
 
   const stopCurrentSpeech = useCallback(() => {
     speechRequestVersionRef.current += 1;
+    setSpeaking(false);
     void stopSpeaking();
   }, []);
 
@@ -174,7 +340,12 @@ export default function AssistantScreen() {
           showMissingTurkishVoiceWarning();
           return;
         }
-        speakTurkishText(text);
+        speakTurkishText(text, {
+          onStart: () => setSpeaking(true),
+          onDone: () => setSpeaking(false),
+          onStopped: () => setSpeaking(false),
+          onError: () => setSpeaking(false),
+        });
       } catch {
         setError('Türkçe sesler kontrol edilemedi.');
       }
@@ -239,6 +410,30 @@ export default function AssistantScreen() {
       stopCurrentSpeech();
     };
   }, [showMissingTurkishVoiceWarning, stopCurrentSpeech]);
+
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => setKeyboardVisible(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKeyboardVisible(false));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    setListeningLevelHandler(setLevel);
+    return () => setListeningLevelHandler(null);
+  }, []);
+
+  useFocusEffect(
+    useCallback(
+      () => () => {
+        void cancelListening();
+        setListening(false);
+      },
+      [],
+    ),
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -435,6 +630,55 @@ export default function AssistantScreen() {
     }
   };
 
+  const toggleListening = async () => {
+    if (busy || transcribing) return;
+    setError(null);
+
+    if (listening) {
+      setListening(false);
+      setTranscribing(true);
+      let recognized: string | null = null;
+      try {
+        const outcome = await finishListening();
+        if (outcome.ok) {
+          recognized = outcome.text;
+        } else {
+          setError(outcome.message);
+        }
+      } catch {
+        setError('Ses çözümlenemedi. Lütfen yeniden deneyin.');
+      } finally {
+        setTranscribing(false);
+      }
+      if (recognized) await send(recognized);
+      return;
+    }
+
+    stopCurrentSpeech();
+    try {
+      const outcome = await startListening();
+      if (outcome.ok) {
+        setListening(true);
+        await Haptics.selectionAsync();
+      } else {
+        setError(outcome.message);
+      }
+    } catch {
+      setError('Mikrofon başlatılamadı. Lütfen yeniden deneyin.');
+    }
+  };
+
+  const voiceState: VoiceState = listening
+    ? 'listening'
+    : transcribing
+      ? 'transcribing'
+      : busy || isGenerating
+        ? 'thinking'
+        : speaking
+          ? 'speaking'
+          : 'idle';
+  const voiceMeta = VOICE_STATE_META[voiceState];
+
   const recommended = recommendedModel(profile);
   const activeModel = MODEL_CATALOG.find((model) => model.id === modelRuntime.modelId);
   const modelStateLabel =
@@ -502,9 +746,30 @@ export default function AssistantScreen() {
         </View>
       </View>
 
+      {messages.length > 0 && !keyboardVisible ? (
+        <View style={styles.persistentCore}>
+          <CoreVisual state={voiceState} size={92} />
+          <VoiceBars state={voiceState} level={level} />
+        </View>
+      ) : null}
+
+      {messages.length > 0 && keyboardVisible ? (
+        <View
+          style={styles.statusRow}
+          accessibilityRole="text"
+          accessibilityLabel={`Durum: ${voiceMeta.label}`}
+        >
+          <StatusOrb state={voiceState} />
+          <Text style={[styles.statusText, { color: stateColor(voiceState, colors) }]}>
+            {voiceMeta.label}
+          </Text>
+        </View>
+      ) : null}
+
       {messages.length === 0 && !loading ? (
         <View style={styles.welcomeArea}>
-          <CoreVisual color={colors.cyan} />
+          <CoreVisual state={voiceState} />
+          <VoiceBars state={voiceState} level={level} />
           <Text style={[styles.welcomeTitle, { color: colors.foreground }]}>Sistem hazır.</Text>
           <Text style={[styles.welcomeCopy, { color: colors.mutedForeground }]}>
             Notlarını kaydet, hatırlatıcı kur veya cihaz durumunu sor. Bu komutlar internet kullanmaz.
@@ -597,6 +862,27 @@ export default function AssistantScreen() {
             blurOnSubmit={false}
             editable={!busy}
           />
+          {voiceInputAvailable ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={listening ? 'Dinlemeyi bitir ve gönder' : 'Konuşarak komut ver'}
+              testID="toggle-listening"
+              disabled={busy || transcribing}
+              onPress={() => void toggleListening()}
+              style={({ pressed }) => [styles.micButton, pressed && styles.pressed]}
+              hitSlop={8}
+            >
+              {transcribing ? (
+                <ActivityIndicator size="small" color={colors.warning} />
+              ) : (
+                <Ionicons
+                  name={listening ? 'stop-circle' : 'mic-outline'}
+                  size={listening ? 30 : 24}
+                  color={listening ? colors.destructive : colors.cyan}
+                />
+              )}
+            </Pressable>
+          ) : null}
           <Pressable
             accessibilityRole="switch"
             accessibilityLabel={`Sesli yanıt ${speechEnabled ? 'açık' : 'kapalı'}`}
@@ -774,6 +1060,27 @@ const styles = StyleSheet.create({
     gap: 3,
   },
   speechToggleText: { fontSize: 8, fontWeight: '600' },
+  persistentCore: { alignItems: 'center', marginTop: 6 },
+  barsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    height: 36,
+    marginTop: 6,
+    marginBottom: 6,
+  },
+  bar: { width: 3, height: 34, borderRadius: 2 },
+  statusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 9,
+    marginTop: 8,
+    minHeight: 34,
+  },
+  statusText: { fontSize: 9, fontWeight: '700', letterSpacing: 1.6 },
+  micButton: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
   footerNote: { fontSize: 9, textAlign: 'center', marginTop: 8, letterSpacing: 0.3 },
   pressed: { opacity: 0.72, transform: [{ scale: 0.98 }] },
 });

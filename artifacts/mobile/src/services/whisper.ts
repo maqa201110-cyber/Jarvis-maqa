@@ -54,3 +54,23 @@ export async function releaseWhisper(): Promise<void> {
   whisperContext = null;
   if (context) await context.release();
 }
+
+const TRANSCRIBE_OPTIONS = { language: 'tr' } as const;
+
+/** 16 kHz, mono, 16-bit ham PCM (base64) -> metin */
+export async function transcribePcmBase64(pcmBase64: string): Promise<string> {
+  const context = whisperContext;
+  if (!context) throw new Error('whisper-not-ready');
+  const { promise } = context.transcribeData(pcmBase64, TRANSCRIBE_OPTIONS);
+  const { result } = await promise;
+  return result;
+}
+
+/** WAV dosyası (file:// yolu) -> metin. Ham PCM yolu çalışmazsa yedek olarak kullanılır. */
+export async function transcribeWavFile(fileUri: string): Promise<string> {
+  const context = whisperContext;
+  if (!context) throw new Error('whisper-not-ready');
+  const { promise } = context.transcribe(fileUri, TRANSCRIBE_OPTIONS);
+  const { result } = await promise;
+  return result;
+}

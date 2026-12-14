@@ -16,9 +16,22 @@ export async function hasTurkishSpeechVoice(): Promise<boolean> {
   return voices.some((voice) => /^tr(?:[-_]|$)/i.test(voice.language));
 }
 
-export function speakTurkishText(text: string): void {
+export interface SpeakHandlers {
+  onStart?: () => void;
+  onDone?: () => void;
+  onStopped?: () => void;
+  onError?: () => void;
+}
+
+export function speakTurkishText(text: string, handlers: SpeakHandlers = {}): void {
   if (!text.trim()) return;
-  Speech.speak(text, { language: 'tr-TR' });
+  Speech.speak(text, {
+    language: 'tr-TR',
+    onStart: handlers.onStart,
+    onDone: handlers.onDone,
+    onStopped: handlers.onStopped,
+    onError: handlers.onError ? () => handlers.onError?.() : undefined,
+  });
 }
 
 export async function stopSpeaking(): Promise<void> {
