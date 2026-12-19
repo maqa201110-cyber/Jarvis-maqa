@@ -50,7 +50,7 @@ import {
   startListening,
 } from '../../src/services/voice';
 
-const QUICK_COMMANDS = ['Sistem durumu', 'Yardım', 'Not al'];
+const QUICK_COMMANDS = ['Sistem durumu', 'Yardım', 'Not al', 'Hatırlatıcı kur'];
 
 type VoiceState = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
 
@@ -189,37 +189,61 @@ function VoiceBars({ state, level }: { state: VoiceState; level: number }) {
   );
 }
 
-function CoreVisual({ state, size = 178 }: { state: VoiceState; size?: number }) {
+function CoreVisual({ state, size = 198 }: { state: VoiceState; size?: number }) {
   const colors = useColors();
-  const pulse = useVoicePulse(state);
   const color = stateColor(state, colors);
   const meta = VOICE_STATE_META[state];
-  const scale = pulse.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 1 + (meta.scale - 1) * 0.5],
-  });
   return (
     <View style={styles.coreWrap} accessibilityLabel="JARVIS çevrimdışı çekirdeği">
-      <Animated.View style={{ transform: [{ scale }] }}>
-      <Svg width={size} height={size} viewBox="0 0 178 178">
-        <Circle cx="89" cy="89" r="77" fill="none" stroke={color} strokeOpacity="0.16" strokeWidth="1" />
-        <Circle cx="89" cy="89" r="62" fill="none" stroke={color} strokeOpacity="0.34" strokeWidth="1" strokeDasharray="3 7" />
-        <Circle cx="89" cy="89" r="45" fill="none" stroke={color} strokeOpacity="0.66" strokeWidth="1.5" />
-        <Circle cx="89" cy="89" r="29" fill={color} fillOpacity="0.07" stroke={color} strokeOpacity="0.6" strokeWidth="1" />
-        <Line x1="89" y1="11" x2="89" y2="34" stroke={color} strokeOpacity="0.58" strokeWidth="1" />
-        <Line x1="89" y1="144" x2="89" y2="167" stroke={color} strokeOpacity="0.58" strokeWidth="1" />
-        <Line x1="11" y1="89" x2="34" y2="89" stroke={color} strokeOpacity="0.58" strokeWidth="1" />
-        <Line x1="144" y1="89" x2="167" y2="89" stroke={color} strokeOpacity="0.58" strokeWidth="1" />
-        <Circle cx="89" cy="89" r="7" fill={color} />
-        <Circle cx="89" cy="27" r="2.5" fill={color} />
-        <Circle cx="151" cy="89" r="2.5" fill={color} />
-      </Svg>
-      </Animated.View>
+      <View style={styles.coreArtwork}>
+        <Svg width={size} height={size} viewBox="0 0 200 200">
+          <Circle cx="100" cy="100" r="94" fill="none" stroke={color} strokeOpacity="0.10" strokeWidth="1" />
+          <Circle cx="100" cy="100" r="84" fill="none" stroke={color} strokeOpacity="0.22" strokeWidth="1" strokeDasharray="2 5" />
+          <Circle cx="100" cy="100" r="70" fill="none" stroke={color} strokeOpacity="0.38" strokeWidth="1.2" strokeDasharray="38 5 8 5" />
+          <Circle cx="100" cy="100" r="57" fill="none" stroke={color} strokeOpacity="0.18" strokeWidth="1" />
+          <Circle cx="100" cy="100" r="43" fill={color} fillOpacity="0.035" stroke={color} strokeOpacity="0.62" strokeWidth="1.3" />
+          <Circle cx="100" cy="100" r="27" fill={color} fillOpacity="0.07" stroke={color} strokeOpacity="0.48" strokeWidth="1" />
+          {Array.from({ length: 48 }, (_, i) => {
+            const angle = (Math.PI * 2 * i) / 48;
+            const major = i % 4 === 0;
+            const r1 = major ? 83 : 87;
+            const r2 = 93;
+            return (
+              <Line
+                key={i}
+                x1={100 + Math.cos(angle) * r1}
+                y1={100 + Math.sin(angle) * r1}
+                x2={100 + Math.cos(angle) * r2}
+                y2={100 + Math.sin(angle) * r2}
+                stroke={color}
+                strokeOpacity={major ? 0.72 : 0.28}
+                strokeWidth={major ? 1.4 : 0.8}
+              />
+            );
+          })}
+          <Line x1="100" y1="8" x2="100" y2="48" stroke={color} strokeOpacity="0.5" strokeWidth="1" />
+          <Line x1="100" y1="152" x2="100" y2="192" stroke={color} strokeOpacity="0.5" strokeWidth="1" />
+          <Line x1="8" y1="100" x2="48" y2="100" stroke={color} strokeOpacity="0.5" strokeWidth="1" />
+          <Line x1="152" y1="100" x2="192" y2="100" stroke={color} strokeOpacity="0.5" strokeWidth="1" />
+          <Circle cx="100" cy="100" r="16" fill={color} fillOpacity="0.08" stroke={color} strokeOpacity="0.72" strokeWidth="1" />
+          <Circle cx="100" cy="100" r="5" fill={color} />
+          <Circle cx="100" cy="30" r="3" fill={color} />
+          <Circle cx="170" cy="100" r="3" fill={color} />
+          <Circle cx="100" cy="170" r="3" fill={color} />
+          <Circle cx="30" cy="100" r="3" fill={color} />
+          <Circle cx="149" cy="51" r="2.5" fill={color} fillOpacity="0.8" />
+          <Circle cx="51" cy="149" r="2.5" fill={color} fillOpacity="0.8" />
+        </Svg>
+        <View style={[styles.coreCenterGlow, { borderColor: color, backgroundColor: color + '12' }]}>
+          <Ionicons name="aperture-outline" size={30} color={color} />
+        </View>
+      </View>
       <View style={styles.coreCaption}>
         <View style={[styles.liveDot, { backgroundColor: color }]} />
         <Text style={[styles.coreCaptionText, { color }]}>
-          {state === 'idle' ? 'YEREL KOMUTLAR HAZIR' : meta.label}
+          {state === 'idle' ? 'YEREL SİSTEM AKTİF' : meta.label}
         </Text>
+        <View style={[styles.liveDot, { backgroundColor: color }]} />
       </View>
     </View>
   );
@@ -703,7 +727,7 @@ export default function AssistantScreen() {
           </View>
           <View>
             <Text style={[styles.brand, { color: colors.foreground }]}>JARVIS</Text>
-            <Text style={[styles.brandSub, { color: colors.mutedForeground }]}>KİŞİSEL SİSTEM</Text>
+            <Text style={[styles.brandSub, { color: colors.mutedForeground }]}>KİŞİSEL YAPAY ZEKA SİSTEMİ</Text>
           </View>
         </View>
         <View style={styles.headerRight}>
@@ -775,28 +799,51 @@ export default function AssistantScreen() {
             Notlarını kaydet, hatırlatıcı kur veya cihaz durumunu sor. Bu komutlar internet kullanmaz.
           </Text>
           <View style={styles.quickCommands}>
-            {QUICK_COMMANDS.map((command) => (
-              <Pressable
-                key={command}
-                accessibilityRole="button"
-                testID={`quick-${command.toLowerCase().replaceAll(' ', '-')}`}
-                onPress={() => {
-                  if (command === 'Not al') {
-                    setDraft('Not al: ');
-                    inputRef.current?.focus();
-                  } else {
-                    void send(command.toLocaleLowerCase('tr-TR'));
-                  }
-                }}
-                style={({ pressed }) => [
-                  styles.quickChip,
-                  { borderColor: colors.outline, backgroundColor: colors.card },
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={[styles.quickText, { color: colors.secondaryForeground }]}>{command}</Text>
-              </Pressable>
-            ))}
+            {QUICK_COMMANDS.map((command) => {
+              const icon = command === 'Sistem durumu'
+                ? 'pulse-outline'
+                : command === 'Yardım'
+                  ? 'help-circle-outline'
+                  : command === 'Not al'
+                    ? 'create-outline'
+                    : 'alarm-outline';
+              const description = command === 'Sistem durumu'
+                ? 'Cihaz bilgilerini görüntüle'
+                : command === 'Yardım'
+                  ? 'Kullanılabilir komutları gör'
+                  : command === 'Not al'
+                    ? 'Hızlıca bir not oluştur'
+                    : 'Yeni bir hatırlatıcı ekle';
+              return (
+                <Pressable
+                  key={command}
+                  accessibilityRole="button"
+                  testID={`quick-${command.toLowerCase().replaceAll(' ', '-')}`}
+                  onPress={() => {
+                    if (command === 'Not al') {
+                      setDraft('Not al: ');
+                      inputRef.current?.focus();
+                    } else {
+                      void send(command.toLocaleLowerCase('tr-TR'));
+                    }
+                  }}
+                  style={({ pressed }) => [
+                    styles.quickCard,
+                    { borderColor: colors.border, backgroundColor: colors.surface },
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <View style={[styles.quickIcon, { borderColor: colors.cyanDim, backgroundColor: colors.cyan + '12' }]}>
+                    <Ionicons name={icon as any} size={19} color={colors.cyan} />
+                  </View>
+                  <View style={styles.quickCardCopy}>
+                    <Text style={[styles.quickText, { color: colors.foreground }]}>{command}</Text>
+                    <Text style={[styles.quickDescription, { color: colors.mutedForeground }]}>{description}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={colors.mutedForeground} />
+                </Pressable>
+              );
+            })}
           </View>
         </View>
       ) : (
@@ -976,7 +1023,9 @@ const styles = StyleSheet.create({
   stripDivider: { width: 1, height: 15 },
   welcomeArea: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 28 },
   coreWrap: { alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
-  coreCaption: { marginTop: -7, flexDirection: 'row', alignItems: 'center', gap: 7 },
+  coreArtwork: { alignItems: 'center', justifyContent: 'center' },
+  coreCenterGlow: { position: 'absolute', width: 54, height: 54, borderRadius: 27, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  coreCaption: { marginTop: -2, flexDirection: 'row', alignItems: 'center', gap: 9 },
   coreCaptionText: { fontSize: 8, letterSpacing: 1.8, fontWeight: '700' },
   welcomeTitle: { fontSize: 27, fontWeight: '600', letterSpacing: 0.2, marginTop: 4 },
   welcomeCopy: {
@@ -986,9 +1035,12 @@ const styles = StyleSheet.create({
     maxWidth: 290,
     marginTop: 9,
   },
-  quickCommands: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 20 },
-  quickChip: { borderWidth: 1, paddingHorizontal: 12, paddingVertical: 9 },
-  quickText: { fontSize: 11, fontWeight: '500' },
+  quickCommands: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 9, marginTop: 20 },
+  quickCard: { width: '48.3%', minHeight: 68, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  quickIcon: { width: 34, height: 34, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  quickCardCopy: { flex: 1, minWidth: 0 },
+  quickText: { fontSize: 11, fontWeight: '700' },
+  quickDescription: { fontSize: 8, lineHeight: 12, marginTop: 4 },
   messageList: { flex: 1, marginTop: 10 },
   messageListContent: { paddingHorizontal: 17, paddingTop: 16, paddingBottom: 14, flexGrow: 1 },
   messageRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, marginBottom: 14 },
